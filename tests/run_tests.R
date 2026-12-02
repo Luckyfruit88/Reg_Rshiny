@@ -19,6 +19,7 @@ suites <- list(
   suite("tests/test_variant_jobs.R"),
   suite("tests/test_parallel_variant_jobs.R"),
   suite("tests/test_annotations.R"),
+  suite("tests/test_batch_compare.R"),
   suite("tests/test_splice_evidence.R", full = "--native"),
   # Indexed-source checks run where tabix, bgzip and look exist (SCC); elsewhere they are skipped and say so.
   suite("tests/test_interpretation.R"),

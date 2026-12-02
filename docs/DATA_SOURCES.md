@@ -40,7 +40,15 @@ The Variant interpretation tab reads shared reference files on SCC (CADD, the En
 
 **Prepare and connect** publishes validated manifests atomically. A failed attempt leaves the current connected dataset unchanged. A successful switch uses a fresh viewer, and results from the prior source are not reused under new labels. Each profile's saved jobs retain their own data identity.
 
-Private state is stored at `.reg_shiny/uid-<uid>/` in this clone. Do not copy or edit another person's profile directories. Source file identity and prepared manifest hashes are checked when reconnecting. Changed inputs require preparing a new profile; the old job history is preserved.
+### Output workspace and recovery
+
+1. In **Data sources → Output workspace**, enter an absolute folder on the host running R. **Open or create workspace** accepts an existing directory or creates it. An ordinary folder gets a dedicated `regshiny-data` child. An existing Reg Shiny state directory, including a previous checkout’s `.reg_shiny`, opens directly.
+2. **Prepare and connect** writes the source manifests and private GENCODE indexes there. Profiles, full-cohort jobs and interactive Single BAM / WGS preview snapshots are private to the current Unix account. Reopen a saved interactive analysis under **Export and audit** (Single BAM) or **Export and provenance** (WGS). The synthetic demo without a connected profile uses session storage.
+3. Future launches read the last chosen path from the account’s R configuration directory, including when the code is replaced. With no remembered choice, the app checks `REGSHINY_OUTPUT_ROOT`, then an existing private workspace in the checkout, then a sibling `Reg_Shiny_output/regshiny-data`. A new unconfigured installation waits for the first **Prepare and connect** before building indexes. Reopening validates source identity and manifest checksums.
+
+To retain old results before replacing a checkout, open an external destination and expand **Recover results from an earlier version**. Enter the previous state directory, usually `/previous/checkout/.reg_shiny`, and choose **Copy legacy jobs and previews**. The copy includes the account’s published profiles, private GENCODE indexes, saved Single BAM / WGS interactive analyses, and full jobs with a verified result and successful scheduler accounting. Allow space for their data. Whole job snapshots publish after checksum verification, and a retry reuses completed copies. Queued, running and unfinished jobs stay in the original directory. To continue those jobs, open the original workspace in place. Select the imported dataset under **Your prepared datasets** to reconnect. Recovery requires readable original files. Reopen the existing external workspace to use saved batch comparisons and SpliSER outputs.
+
+An SCC-hosted R process can write only to folders mounted on SCC. For a local copy of an authorized export, choose **Download destination on this computer** and use the result’s **Download** button. An embedded or unsupported browser uses its usual download controls. Running R locally uses that machine’s filesystem and still requires access to the configured input files.
 
 To choose a custom initial profile in the R Console, copy [profile.example.json](../config/profile.example.json) to a private location, edit its server paths, and run:
 

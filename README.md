@@ -10,7 +10,7 @@ Reg_Shiny compares RNA-seq splice evidence by DNA genotype at a selected WGS var
 2. In the RStudio **Terminal**, clone the repository using your existing GitHub access:
 
    ```bash
-   git clone https://github.com/Luckyfruit88/Reg_R-shiny.git
+   git clone https://github.com/Luckyfruit88/Reg_Rshiny.git
    ```
 
    If GitHub requests authentication, use your existing authorized account. Repository access and SCC data-group permissions are separate.
@@ -24,7 +24,7 @@ Reg_Shiny compares RNA-seq splice evidence by DNA genotype at a selected WGS var
 
    Opening `app.R` and using **Run App** uses the same initialization. The launcher loads missing SCC native-tool paths into the R session. Supported modules are `samtools/1.23 regtools/1.0.0 bcftools/1.23`; SCC R 4.5.2 already supplies the R packages. If R dependencies are missing in another environment, `source("scripts/install_dependencies.R")` installs only missing packages into your personal library.
 
-On first launch, **Data sources** automatically prepares the default FHS connection and shows preparation progress. It builds private manifests from the original source maps and, when available, private GENCODE v48 and v50 indexes. Reopening a prepared connection reuses its validated files. The app then opens WGS genotype comparison. No personal deployment path, copied participant manifest, manually set `R_ENVIRON_USER`, or another user's rnode link is required.
+On first launch, open **Data sources → Output workspace**, choose a persistent directory, then select **Prepare and connect**. The FHS connection builds account-private manifests and GENCODE v48/v50 indexes. Reopening a workspace exposes its saved profiles and results. Explicitly configured datasets may prepare at startup.
 
 Default FHS access requires existing **mtdna-alcohol** and **sequencing** authorization. Cloning code does not grant data access. The application does not change source-file permissions, rewrite BAM/VCF files or create their indexes.
 
@@ -43,9 +43,17 @@ To run several variants, open the **Jobs** tab (or click **Batch submissions and
 
 VCF may be left blank for **Single BAM / demo** use. Optional FASTA/GENCODE inputs are configurable. GENCODE v48 and the current splice-motif reference overlay require compatible GRCh38 inputs; other declared assemblies can still use their compatible BAM/VCF counting views without a false GRCh38 overlay.
 
+## Compare a variant set
+
+1. In **Variant sets**, paste 1-based variant keys, upload a TSV/CSV list or enter its SCC path. Select the input assembly, GENCODE release and splice-boundary window. The GLGC adapter accepts the native `chrom_hg38`, `pos_b38`, `ea` and `nea` columns. For a historical subset, use its original rows or original filters.
+2. Select **Compare variants**. Keep duplicate trait/credible-set rows and review exact VCF matches, unmatched alleles and transcript-level boundaries. The RNA tables show verified saved runs. You can open a selected variant in **Variant details** or send missing records to **Jobs** for resource review.
+3. Use **Variant summary TSV** or **All comparison tables (.zip)**. Both include the entire saved result. To pick a directory on the browser computer, use **Data sources → Download destination on this computer**. Browsers without directory-picker support use their ordinary download settings.
+
+**Splice-site usage** provides separate stages to validate BAM and annotation inputs, count site usage, combine samples, export SSE and test a two-group contrast. [SpliSER inputs and worked checks](docs/SpliSER.md)
+
 ## Private state and full-cohort jobs
 
-Each clone creates `.reg_shiny/uid-<uid>/` with private profile directories. These hold source manifests, source identities, annotation indexes and results and are excluded from Git. Original sequencing files stay in their original authorized locations. A profile is bound to its source identity; source changes require preparing the connection again.
+The selected workspace stores private profiles, manifests, indexes and results under `uid-<uid>/`. A new checkout can open the same workspace. To read an older installation, select its original `.reg_shiny` directory. **Recover results from an earlier version** can copy verified completed jobs to an external workspace. Keep the original available for jobs still running. Original BAM/VCF files stay in place.
 
 Each new full comparison submits its own SCC job with **16 cores** (15 RNA workers plus a coordinator), 4 GB/core and a 12-hour walltime. Multiple variants can run concurrently in the same dataset. Three running variants therefore reserve **48 cores**, not a shared 16-core pool; a batch reserves at most lanes × 16 cores at a time (128 with the default 8 lanes), and a single submission is not held in a lane. SCC may queue jobs until resources are available; doubling the allocation does not guarantee twice the speed.
 

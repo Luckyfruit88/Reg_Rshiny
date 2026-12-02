@@ -72,9 +72,13 @@ drawn <- plot_variant_depth(nd_fixture, list(start1 = 11L, end1 = 13L), c("0/0" 
 raw_drawn <- plot_variant_depth(nd_fixture, list(start1 = 11L, end1 = 13L), c("0/0" = "red", "0/1" = "blue"))
 grDevices::dev.off()
 stopifnot(identical(drawn$mean_depth, nd_table$normalized_depth), identical(raw_drawn$mean_depth, nd_fixture$depth$mean_depth))
+preview_profile <- tempfile("preview-workspace-")
+preview_job_root <- file.path(preview_profile, "jobs")
+dir.create(preview_job_root, recursive = TRUE, mode = "0700")
 shiny::testServer(variant_server,
   args = list(backend = backend, resources = list(build = "SYNTHETIC", vcf_registry = data.frame(chrom = "chr1"), samples = data.frame(vcf_sample = "s1")),
     backend_file = backend_file, variant_file = fixture_file, splice_file = splice_file,
+    job_root = preview_job_root, source_identity = list(id = "synthetic", label = "Synthetic profile"),
     interpretation_file = normalizePath("src/interpretation_backend.R", mustWork = TRUE)), {
     session$setInputs(query = "chr1:100", record = "", sampling_mode = "preview", flank = 50, sample_cap = 3,
       mapq = 20, baseq = 0, anchor = 8, min_intron = 70, max_intron = 500000,
@@ -140,6 +144,11 @@ shiny::testServer(variant_server,
     await_task(analysis_task, session)
     stopifnot(isolate(launched_config())$start1 == 150L, isolate(launched_config())$end1 == 220L)
     stopifnot(isolate(result())$variant$pos1 == 200L)
+    saved <- list.files(file.path(preview_profile, "snapshots", "wgs-preview"), pattern = "chr1-100-A-T")
+    stopifnot(length(saved) >= 1L)
+    session$setInputs(saved_view = saved[[1L]], restore_view = 1)
+    stopifnot(isolate(result())$variant$pos1 == 100L, isolate(restored_job()),
+      isolate(launched_config())$start1 == 50L)
     # Unconfigured full mode never falls back to sampling, nor relabels old preview.
     session$setInputs(sampling_mode = "all", run = 7)
     stopifnot(isolate(active_mode()) == "preview", isolate(result_mode()) == "preview", isolate(results_stale()))
@@ -620,4 +629,5 @@ stopifnot(fitted < .85, graphics::strwidth(long, units = "inches", cex = fitted 
           variant_fit_mtext("short", 1.4) == .85, is.na(variant_fit_mtext("", .3)))
 grDevices::dev.off()
 unlink(c(fixture_file, job_fixture_file, batch_variant_file))
+unlink(preview_profile, recursive = TRUE)
 cat("VARIANT_UI_STATE_TESTS_OK\n")

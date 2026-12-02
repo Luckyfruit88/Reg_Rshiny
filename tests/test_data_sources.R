@@ -2,6 +2,7 @@
 # Source/profile tests use only synthetic IDs and reference headers.
 # --native uses real samtools/bcftools; otherwise leaf header commands are mocked.
 source("src/data_sources.R")
+source("src/workspace_recovery.R")
 
 source_expect_error <- function(expr, text = NULL) {
   error <- tryCatch({ force(expr); NULL }, error = function(e) e)
@@ -186,13 +187,80 @@ run_data_source_tests <- function(native = FALSE) {
   })
   stopifnot(length(listing_warnings) == 0L)
   stopifnot(nrow(listed) == 3L, bundle$id %in% listed$id, bundle$profile_dir %in% listed$profile_dir)
-  # Distinct profiles have distinct job histories and cannot be loaded as another clone.
+  # Source and account identity follow the workspace across fresh checkouts.
   other_spec <- custom_source_spec(label = "Second dataset", bam = bam_a, annotation_gtf = "", reference_fasta = "")
   other <- prepare_data_profile(other_spec, app, state)
   stopifnot(other$id != bundle$id, other$job_root != bundle$job_root,
             inherits(other$variant_resources, "error"), length(other$bam_choices) == 1L)
   another_clone <- file.path(work, "another-clone"); dir.create(another_clone)
-  source_expect_error(load_data_profile(bundle$profile_dir, another_clone, state), "clone/account")
+  for (name in c("src", "scripts")) file.symlink(file.path(app, name), file.path(another_clone, name))
+  recovered <- load_data_profile(bundle$profile_dir, another_clone, state)
+  stopifnot(recovered$id == bundle$id, recovered$job_root == bundle$job_root,
+    prepare_data_profile(spec, another_clone, state)$id == bundle$id)
+  pref <- file.path(work, "config", "output-root.txt")
+  chosen_parent <- file.path(work, "shared parent")
+  dir.create(chosen_parent)
+  writeLines("existing content", file.path(chosen_parent, ".gitignore"))
+  next_root <- data_source_select_root(chosen_parent, app, preference = pref)
+  stopifnot(identical(readLines(file.path(chosen_parent, ".gitignore")), "existing content"),
+    identical(data_source_initial_root(another_clone, preference = pref), next_root))
+  source_expect_error(data_source_select_root(file.path(app, "nested-output"), app, remember = FALSE), "outside")
+  source_expect_error(data_source_workspace_path("relative"), "absolute")
+  uid <- paste0("uid-", data_source_uid())
+  runs <- file.path(bundle$job_root, uid)
+  dir.create(runs, mode = "0700")
+  job <- file.path(runs, "run-verified")
+  dir.create(job, mode = "0700")
+  saveRDS(list(synthetic = TRUE), file.path(job, "result.rds"))
+  saveRDS(list(synthetic = TRUE), file.path(job, "request.rds"))
+  jsonlite::write_json(list(status = "APPLICATION_COMPLETE", job_id = "91",
+    result_md5 = unname(tools::md5sum(file.path(job, "result.rds")))), file.path(job, "application_receipt.json"), auto_unbox = TRUE)
+  jsonlite::write_json(list(status = "COMPLETE", job_id = "91", result_ready = TRUE,
+    accounting = list(failed = 0L, exit_status = 0L)), file.path(job, "state.json"), auto_unbox = TRUE)
+  queued <- file.path(runs, "run-queued")
+  dir.create(queued, mode = "0700")
+  jsonlite::write_json(list(status = "QUEUED"), file.path(queued, "state.json"), auto_unbox = TRUE)
+  msg <- data_source_recover_history(state, next_root, app)
+  imported <- prepare_data_profile(spec, another_clone, next_root)
+  copied <- file.path(imported$job_root, uid, "run-verified")
+  stopifnot(imported$id == bundle$id, dirname(imported$config$vcf_manifest) == file.path(imported$profile_dir, "manifests"),
+    identical(readRDS(file.path(copied, "result.rds")), list(synthetic = TRUE)), dir.exists(queued),
+    !dir.exists(file.path(imported$job_root, uid, "run-queued")), grepl("copied: 1", msg, fixed = TRUE),
+    grepl("original workspace: 1", msg, fixed = TRUE),
+    grepl("already present: 1", data_source_recover_history(state, next_root, app), fixed = TRUE))
+  # Both an entire linked manifest folder and a matching linked regular-file
+  # substitute must be rejected before the importer reads or publishes anything.
+  copied_manifests <- file.path(imported$profile_dir, "manifests")
+  hold <- paste0(copied_manifests, "-unchanged")
+  stopifnot(file.rename(copied_manifests, hold), file.symlink(hold, copied_manifests))
+  source_expect_error(data_source_recover_history(state, next_root, app), "symbolic links")
+  unlink(copied_manifests)
+  stopifnot(file.rename(hold, copied_manifests))
+  original_file <- bundle$config$vcf_manifest
+  hold <- paste0(original_file, ".unlinked")
+  stopifnot(file.rename(original_file, hold), file.symlink(hold, original_file))
+  source_expect_error(data_source_recover_history(state, next_root, app), "symbolic links")
+  unlink(original_file)
+  stopifnot(file.rename(hold, original_file))
+  # Recreate the previous schema's checkout-dependent ID in an independent
+  # old workspace. Its immutable WGS controls refer to that ID after adoption.
+  legacy_state <- file.path(work, "legacy", ".reg_shiny")
+  legacy_uid <- data_source_state_root(app, legacy_state)
+  legacy_id <- paste0("custom-", substr(data_source_hash(list(schema = "regshiny-source-profile-v1",
+    app_dir = app, spec = bundle$config$spec, identity = bundle$config$source_identity)), 1L, 20L))
+  legacy_profile <- file.path(legacy_uid, "profiles", legacy_id)
+  dir.create(legacy_profile, mode = "0700")
+  dir.create(file.path(legacy_profile, "jobs"), mode = "0700")
+  workspace_copy_tree(file.path(bundle$profile_dir, "manifests"), file.path(legacy_profile, "manifests"))
+  frozen <- bundle$config
+  frozen$id <- legacy_id
+  for (field in c("vcf_manifest", "sample_manifest", "bam_choices"))
+    frozen[[field]] <- file.path(legacy_profile, "manifests", basename(frozen[[field]]))
+  names(frozen$file_md5) <- file.path(legacy_profile, "manifests", basename(names(frozen$file_md5)))
+  data_source_atomic_rds(frozen, file.path(legacy_profile, "profile.rds"))
+  legacy <- prepare_data_profile(spec, another_clone, legacy_state)
+  stopifnot(legacy_id != bundle$id, identical(legacy$id, legacy_id),
+    identical(legacy$profile_dir, normalizePath(legacy_profile)), nrow(list_data_profiles(another_clone, legacy_state)) == 1L)
   source_expect_error(load_data_profile(file.path(bundle$profile_dir, "..", basename(bundle$profile_dir)), app, state), "Select a saved profile")
   # Advisory locks reject a concurrent holder and recover after its process exits.
   lock_path <- file.path(work, "lock")

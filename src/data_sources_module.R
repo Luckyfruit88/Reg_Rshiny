@@ -14,11 +14,30 @@ regshiny_ui_worker_count <- function(slots = Sys.getenv("NSLOTS", "1"), override
 
 data_sources_ui <- function(id) {
   ns <- shiny::NS(id)
-  bslib::layout_columns(col_widths = c(6, 6),
+  shiny::div(
+    bslib::card(bslib::card_header("Output workspace"),
+      shiny::uiOutput(ns("workspace_status")),
+      shiny::textInput(ns("output_folder"), "Output folder on the R host", placeholder = "/absolute/path/to/output"),
+      shiny::actionButton(ns("apply_folder"), "Open or create workspace"),
+      shiny::helpText("Choose an existing or new SCC folder. With R running locally, enter a local folder. For local exports, use Download destination on this computer and click the result’s Download button."),
+      shiny::tags$details(class = "regshiny-local-exports",
+      shiny::tags$summary("Download destination on this computer"),
+      shiny::p("Choose a local folder for files you download from this page. Your analysis workspace stays on the R host."),
+      shiny::tags$label(`for` = "export-subfolder", "New subfolder (optional)"),
+      shiny::tags$input(id = "export-subfolder", type = "text", class = "form-control", maxlength = 100),
+      shiny::div(class = "regshiny-actions",
+        shiny::tags$button(id = "export-pick", type = "button", class = "btn btn-outline-primary", "Choose local folder"),
+        shiny::tags$button(id = "export-clear", type = "button", class = "btn btn-outline-secondary", hidden = NA, "Use browser downloads")),
+      shiny::tags$p(id = "export-state", role = "status", `aria-live` = "polite", "Downloads use your browser settings.")),
+      shiny::tags$details(shiny::tags$summary("Recover results from an earlier version"),
+        shiny::p("Open the previous .reg_shiny folder above to view its original profiles and running jobs. To keep finished results outside the old checkout, open a new workspace first, then copy its profiles, private GENCODE indexes, saved interactive previews and verified full jobs here. Allow space for these copies. To reopen batch comparison or SpliSER results, select their existing external workspace."),
+        shiny::textInput(ns("recover_from"), "Previous output workspace", placeholder = "/previous/checkout/.reg_shiny"),
+        shiny::actionButton(ns("recover"), "Copy legacy jobs and previews"))),
+    bslib::layout_columns(col_widths = c(6, 6),
     bslib::card(bslib::card_header("Connect files already on SCC"),
       shiny::radioButtons(ns("kind"), "Dataset", c("FHS on SCC (default)" = "fhs", "Custom SCC files" = "custom"), selected = "fhs"),
       shiny::conditionalPanel(sprintf("input['%s'] === 'fhs'", ns("kind")),
-        shiny::p("FHS is prepared automatically when the app opens. Your account must have permission to read its DNA and RNA data. Each user gets a private prepared profile and job history."),
+        shiny::p("Choose a persistent folder before the first FHS preparation. On later launches the app reconnects through its saved profiles. Your SCC account needs access to the source DNA and RNA files."),
         shiny::tags$details(shiny::tags$summary("FHS source locations"), shiny::verbatimTextOutput(ns("fhs_paths")))),
       shiny::conditionalPanel(sprintf("input['%s'] === 'custom'", ns("kind")),
         shiny::textInput(ns("label"), "Dataset name", "Custom"),
@@ -46,11 +65,18 @@ data_sources_ui <- function(id) {
       shiny::selectInput(ns("saved"), "Saved profile", choices = character()),
       shiny::actionButton(ns("refresh"), "Refresh list"),
       shiny::actionButton(ns("load"), "Connect selected profile"),
-      shiny::helpText("Reconnecting validates the frozen sources again. A successful switch opens a fresh viewer; lookups and plots from another dataset are never relabelled as the new source. Persistent SCC jobs continue under their original dataset.")))
+      shiny::helpText("Reconnecting validates the frozen sources again. A successful switch opens a fresh viewer; lookups and plots from another dataset are never relabelled as the new source. Persistent SCC jobs continue under their original dataset."))))
 }
 
 data_sources_server <- function(id, source_api, source_file, app_dir, startup_spec = NULL, state_root = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
+    initial_root <- tryCatch(if (is.null(state_root)) source_api$data_source_initial_root(app_dir) else state_root,
+      error = function(e) e)
+    workspace_error <- shiny::reactiveVal(if (inherits(initial_root, "error")) conditionMessage(initial_root))
+    if (!inherits(initial_root, "error") && is.null(state_root) && file.exists(source_api$data_source_preference_file()) &&
+        !dir.exists(initial_root)) workspace_error("The remembered workspace is unavailable. Check its mount or choose another folder.")
+    root <- shiny::reactiveVal(if (!inherits(initial_root, "error")) initial_root)
+    recovery_status <- shiny::reactiveVal(NULL)
     active_bundle <- shiny::reactiveVal(NULL)
     submitted <- shiny::reactiveVal(NULL)
     revision <- shiny::reactiveVal(0L)
@@ -63,15 +89,24 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
     source_task <- shiny::ExtendedTask$new(function(operation, payload, code_file, application_dir, root, progress, serial) {
       promises::future_promise({
         e <- new.env(parent = globalenv()); sys.source(code_file, envir = e)
-        bundle <- if (identical(operation, "prepare"))
-          e$prepare_data_profile(payload, application_dir, state_root = root, progress_file = progress, build_annotation = TRUE) else
-          e$load_data_profile(payload, application_dir, state_root = root)
-        list(bundle = bundle, revision = serial)
+        if (identical(operation, "recover")) {
+          sys.source(file.path(application_dir, "src", "workspace_recovery.R"), envir = e)
+          list(recovery = e$data_source_recover_history(payload, root, application_dir, progress), revision = serial)
+        } else {
+          bundle <- if (identical(operation, "prepare"))
+            e$prepare_data_profile(payload, application_dir, state_root = root, progress_file = progress, build_annotation = TRUE) else
+            e$load_data_profile(payload, application_dir, state_root = root)
+          list(bundle = bundle, revision = serial)
+        }
       }, seed = TRUE)
     }) |> bslib::bind_task_button("prepare")
     refresh_profiles <- function() {
-      found <- tryCatch(source_api$list_data_profiles(app_dir, state_root = state_root), error = function(e) e)
-      if (inherits(found, "error")) return(invisible(NULL))
+      if (is.null(root()) || !is.null(workspace_error())) return(invisible(NULL))
+      found <- tryCatch(source_api$list_data_profiles(app_dir, state_root = root()), error = function(e) e)
+      if (inherits(found, "error")) {
+        workspace_error(conditionMessage(found))
+        return(invisible(NULL))
+      }
       saved_profiles(found)
       choices <- if (nrow(found)) stats::setNames(found$profile_dir, paste(found$label, found$id, sep = " · ")) else character()
       current <- shiny::isolate(input$saved)
@@ -80,14 +115,44 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
       invisible(found)
     }
     launch <- function(operation, payload, label) {
+      if (!is.null(workspace_error()) || is.null(root())) stop("Open a writable output workspace first.")
       activation_error(NULL)
       revision(shiny::isolate(revision()) + 1L)
       path <- tempfile("regshiny-profile-progress-", fileext = ".json")
       progress_files <<- c(progress_files, path)
       progress_path(path)
       submitted(list(operation = operation, label = label, revision = revision()))
-      source_task$invoke(operation, payload, source_file, app_dir, state_root, path, revision())
+      source_task$invoke(operation, payload, source_file, app_dir, root(), path, revision())
     }
+    shiny::observeEvent(input$apply_folder, {
+      tryCatch({
+        next_root <- source_api$data_source_select_root(input$output_folder, app_dir)
+        workspace_error(NULL)
+        if (!identical(next_root, root())) {
+          revision(revision() + 1L)
+          root(next_root)
+          active_bundle(NULL)
+          submitted(NULL)
+          activation_error(NULL)
+          progress_path(NULL)
+          recovery_status(NULL)
+          saved_profiles(data.frame(profile_dir = character(), id = character(), label = character()))
+        }
+        shiny::updateTextInput(session, "output_folder", value = next_root)
+        refresh_profiles()
+      }, error = function(e) shiny::showNotification(conditionMessage(e), type = "error", duration = 15))
+    }, priority = 100)
+    shiny::observeEvent(input$recover, {
+      tryCatch(launch("recover", input$recover_from, "earlier workspace"),
+        error = function(e) shiny::showNotification(conditionMessage(e), type = "error", duration = 15))
+    })
+    output$workspace_status <- shiny::renderUI({
+      if (!is.null(workspace_error())) return(shiny::div(class = "alert alert-warning", workspace_error()))
+      shiny::tagList(shiny::p("Workspace: ", shiny::code(root())),
+        if (startsWith(root(), paste0(app_dir, "/"))) shiny::p(class = "text-warning",
+          "This workspace is inside the checkout. Copy completed history to an external folder before replacing the checkout."),
+        if (!is.null(recovery_status())) shiny::p(role = "status", recovery_status()))
+    })
     build_spec <- function() {
       if (identical(input$kind, "fhs")) return(source_api$default_fhs_spec())
       if (!identical(input$kind, "custom")) stop("Choose FHS or Custom SCC files.")
@@ -101,6 +166,8 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
     shiny::observeEvent(input$prepare, {
       tryCatch({
         spec <- build_spec()
+        if (is.null(state_root) && !file.exists(source_api$data_source_preference_file()))
+          source_api$data_source_select_root(root(), app_dir)
         launch("prepare", spec, spec$label)
       }, error = function(e) {
         shiny::showNotification(conditionMessage(e), type = "error", duration = 12)
@@ -117,7 +184,10 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
       }, error = function(e) shiny::showNotification(conditionMessage(e), type = "error", duration = 12))
     })
     shiny::observeEvent(TRUE, {
+      if (!is.null(root())) shiny::updateTextInput(session, "output_folder", value = root())
+      shiny::updateTextInput(session, "recover_from", value = file.path(app_dir, ".reg_shiny"))
       refresh_profiles()
+      if (!is.null(workspace_error())) return()
       if (inherits(initial, "error")) return()
       shiny::updateRadioButtons(session, "kind", selected = initial$kind)
       if (identical(initial$kind, "custom")) {
@@ -125,12 +195,23 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
           if (length(initial[[field]]) == 1L) shiny::updateTextInput(session, field, value = initial[[field]])
         shiny::updateSelectInput(session, "mapping_mode", selected = initial$mapping_mode)
       }
-      launch("prepare", initial, initial$label)
+      # A fresh checkout may be in a small home directory. Creating a GENCODE
+      # index and importing all FHS sources requires the first Prepare click
+      # unless the deployment has explicitly provided an output or source preset.
+      configured <- nzchar(Sys.getenv("REGSHINY_OUTPUT_ROOT", "")) || nzchar(Sys.getenv("REGSHINY_PROFILE_CONFIG", ""))
+      if (any(saved_profiles()$kind == initial$kind) || configured || !is.null(state_root) || identical(initial$kind, "custom"))
+        launch("prepare", initial, initial$label)
     }, once = TRUE)
     shiny::observeEvent(source_task$status(), {
       if (source_task$status() != "success") return()
       value <- source_task$result()
       if (!identical(value$revision, revision()) || identical(value$revision, applied_revision())) return()
+      if (!is.null(value$recovery)) {
+        recovery_status(value$recovery)
+        applied_revision(value$revision)
+        refresh_profiles()
+        return()
+      }
       bundle <- value$bundle
       required <- c("id", "label", "variant_resources", "bam_choices", "annotation_resources", "splice_reference", "job_root")
       if (!is.list(bundle) || !all(required %in% names(bundle)) || length(bundle$id) != 1L ||
@@ -164,10 +245,10 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
         return(shiny::div(class = "alert alert-warning", "Startup dataset is unavailable: ", conditionMessage(initial), ". Choose Custom SCC files to connect other data."))
       state <- source_task$status()
       request <- submitted()
-      if (state == "initial") return(shiny::p("Ready to prepare a dataset."))
+      if (is.null(request) || state == "initial") return(shiny::p("Ready to prepare a dataset."))
       if (state == "running") {
         p <- progress()
-        return(shiny::div(class = "alert alert-info", "Preparing ", request$label, "…",
+        return(shiny::div(class = "alert alert-info", if (identical(request$operation, "recover")) "Copying " else "Preparing ", request$label, "…",
           if (!is.null(p)) shiny::tagList(shiny::tags$br(), p$stage, " · ", p$message),
           shiny::tags$br(), "The current connection changes only after validation succeeds."))
       }
@@ -176,6 +257,7 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
         return(shiny::div(class = "alert alert-warning", "Preparation failed: ", as.character(msg),
           if (is.null(active_bundle())) " No dataset is connected; Single BAM demo remains available." else " The previous dataset remains connected."))
       }
+      if (identical(request$operation, "recover")) return(NULL)
       shiny::div(class = "alert alert-success", "Preparation and source validation completed. The connected dataset is shown below.")
     })
     output$active <- shiny::renderUI({
@@ -190,7 +272,7 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
         shiny::helpText("Changing the form does not modify this connection. Use Prepare and connect to apply another dataset."))
     })
     session$onSessionEnded(function() unlink(progress_files[file.exists(progress_files)]))
-    invisible(list(bundle = active_bundle, task = source_task, submitted = submitted,
+    invisible(list(bundle = active_bundle, output_root = root, task = source_task, submitted = submitted,
       refresh_profiles = refresh_profiles, saved_profiles = saved_profiles))
   })
 }

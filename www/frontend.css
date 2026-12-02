@@ -181,3 +181,28 @@
 .regshiny-map-question.regshiny-level-unknown rect { stroke-dasharray: 4 3; }
 .regshiny-map-level { font-size: 12px !important; }
 @media (max-width: 850px) { .regshiny-evidence-row { grid-template-columns: 1fr; } }
+
+/* Persistent dataset context and a common reading width across workspaces. */
+.regshiny-page { max-width: 84rem; margin: 0 auto 2rem; }
+.regshiny-page > h2, .regshiny-page > h3 {
+  margin: 1.25rem 0 .65rem; font-weight: 650; letter-spacing: -.025em;
+}
+.regshiny-page .card { margin-block-end: 1rem; }
+.regshiny-page .card-header { font-weight: 600; }
+.regshiny-page .shiny-input-container:not(.shiny-input-container-inline) { max-width: 100%; }
+.regshiny-source-strip {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem 1rem;
+  margin: .75rem 0 1rem; padding: .5rem .9rem; font-size: .88rem;
+  border-inline-start: .24rem solid #227075; background: #eff6f5; color: #233a3b;
+}
+.regshiny-source-strip details { max-width: 100%; overflow-wrap: anywhere; }
+.regshiny-source-strip summary, .regshiny-local-exports summary { cursor: pointer; }
+.regshiny-local-exports { margin: .6rem 0; }
+.regshiny-local-exports summary { font-weight: 600; }
+.regshiny-local-exports p { margin: .5rem 0; }
+.regshiny-local-exports input { max-width: 24rem; margin: .2rem 0 .75rem; }
+.regshiny-release { white-space: nowrap; }
+@media (max-width: 767px) {
+  .regshiny-page .row > [class^="col-"] { min-width: 0; }
+  .regshiny-source-strip { align-items: flex-start; }
+}

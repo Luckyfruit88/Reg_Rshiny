@@ -1,3 +1,5 @@
+source("src/view_snapshots.R", local = TRUE)
+
 # Variant-centered interface inside Reg_Shiny. Preview workers share the app's
 # future pool. Full comparisons use persistent SCC jobs and survive disconnects.
 
@@ -426,6 +428,7 @@ variant_ui <- function(id) {
           uiOutput(ns("association_legend"))),
         p("Unadjusted model: no age, sex, batch, genetic PCs or relatedness. FHS participants are related, so p-values are nominal and may be anti-conservative. q_value_bh is Benjamini–Hochberg over the OK rows of this result only, not across batch variants. OK means the pair passed every gate and was fitted; it does not mean significant, and no significance cutoff is applied. This is not formal PSI or causal inference."),
         p("With few carriers or a junction seen in few samples, the t-test p-value can be far too small. p_permutation shuffles dosage across the analysed samples and does not rely on normality or equal variance; read it next to p_value, and treat rows with a caution flag by p_permutation. For a model with covariates or kinship, export the per-sample tables from Export and provenance.")),
+      bslib::nav_menu("Molecular evidence",
       bslib::nav_panel("Junctions", DT::DTOutput(ns("junctions")),
         p("Intron boundaries are 1-based and inclusive. count_sum is total retained alignment support; count_mean is support per successful RNA sample under the submitted sample scope."),
         uiOutput(ns("junction_scope_note"))),
@@ -437,12 +440,15 @@ variant_ui <- function(id) {
         h5("RNA base observations at the selected variant"),
         DT::DTOutput(ns("rna_bases")),
         p("Inspect the exclusion columns: no valid base observations can reflect lack of overlap, a skipped intron / deletion, low base quality, or missing sequence / quality. Missing RNA base data is distinguished from an observed zero."),
-        p("Base observations use retained RNA alignments at the selected SNV position; this is not a variant caller. They describe RNA evidence and do not replace the DNA genotype call. Zero observations can reflect no RNA coverage and do not establish absence of a DNA mutation. Indel / symbolic-allele base comparison is unavailable.")),
+        p("Base observations use retained RNA alignments at the selected SNV position; this is not a variant caller. They describe RNA evidence and do not replace the DNA genotype call. Zero observations can reflect no RNA coverage and do not establish absence of a DNA mutation. Indel / symbolic-allele base comparison is unavailable."))
+      ),
+      bslib::nav_menu("Audit and exports",
       bslib::nav_panel("DNA calls and sample audit",
         h5("Selected RNA samples · successes and failures"), DT::DTOutput(ns("samples")),
         h5("All DNA calls at the selected record"), DT::DTOutput(ns("genotypes")),
         p("raw_gt preserves the VCF call, including phasing and missing alleles. Comparison groups combine allele order / phase while retaining haploid, multiallelic and incomplete calls as distinct labels.")),
       bslib::nav_panel("Export and provenance",
+        uiOutput(ns("workspace_history")),
         downloadButton(ns("download_groups"), "Genotype counts CSV"),
         downloadButton(ns("download_junctions"), "Junctions CSV"),
         downloadButton(ns("download_depth"), "Depth TSV"),
@@ -460,7 +466,7 @@ variant_ui <- function(id) {
         p("The declared assembly must match across VCFs, BAMs and sample manifests. The app checks available contig lengths; it does not perform liftOver or prove sequence-level reference identity."),
         p("The default processes all matched RNA BAMs with complete DNA genotype calls in a persistent SCC job. Optional preview uses a deterministic bounded subset. Missing and partial DNA calls remain in the audit with unavailable RNA evidence. An interval is limited to 249,999 bp in this interface and 100,000 candidate alignments per sample. Limit failures remain failures; they never trigger silent sample reduction."),
         p("Use the shared project launcher through SCC's authenticated environment. The app does not supply its own authentication and must not be exposed directly to the public internet. Input VCF and BAM files are read only."),
-        p("The Single BAM / demo tab preserves direct interval exploration and exact / near target-junction metrics. Neither mode provides formal PSI or causal inference."))
+        p("The Single BAM / demo tab preserves direct interval exploration and exact / near target-junction metrics. Neither mode provides formal PSI or causal inference.")))
     )
   )
 }
@@ -693,14 +699,28 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
       div(class = "alert alert-success", "Submitted ", label, " · job ", receipt$receipt$job_id,
         " · 16 cores requested for this variant. Open it from Jobs if another query or result is now selected.")
     })
-    analysis_task <- shiny::ExtendedTask$new(function(res, variant, cfg, cap, source_file, variant_source) {
+    store <- snapshot_store(if (length(job_root) == 1L && dir.exists(job_root)) dirname(job_root), "wgs-preview")
+    restored_preview <- reactiveVal(NULL)
+    analysis_task <- shiny::ExtendedTask$new(function(res, variant, cfg, cap, source_file, variant_source, store, frozen_controls) {
       promises::future_promise({
         e <- new.env(parent = globalenv())
         sys.source(source_file, envir = e)
         sys.source(variant_source, envir = e)
-        e$analyze_variant(res, variant, cfg, max_per_group = cap, sampling_mode = "preview")
+        result <- e$analyze_variant(res, variant, cfg, max_per_group = cap, sampling_mode = "preview")
+        label <- paste(variant$chrom, variant$pos1, variant$ref, variant$alt, sep = "-")
+        snapshot_save(result, store, cfg$data_source_id, label, list(config = cfg, controls = frozen_controls))
       }, seed = TRUE)
     }) |> bslib::bind_task_button("run")
+    snapshot_controls(input, output, session, store, source_identity$id, analysis_task, is_active, function(saved) {
+      view_revision(view_revision() + 1L)
+      launched_controls(saved$settings$controls)
+      launched_config(saved$settings$config)
+      restored_job(TRUE)
+      active_mode("preview")
+      active_job(NULL)
+      loaded_job(NULL)
+      restored_preview(saved$result)
+    })
     observeEvent(input$run, {
       req(is_active())
       problem <- tryCatch({
@@ -742,7 +762,8 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
           launched_controls(controls()); launched_config(cfg); restored_job(FALSE)
           active_mode("preview")
           active_job(NULL)
-          analysis_task$invoke(resources, variant, cfg, cap, backend_file, variant_file)
+          restored_preview(NULL)
+          analysis_task$invoke(resources, variant, cfg, cap, backend_file, variant_file, store, controls())
         }
         NULL
       }, error = function(e) conditionMessage(e))
@@ -1224,7 +1245,7 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
       if (identical(active_mode(), "all")) {
         req(!is.null(full_result()))
         full_result()
-      } else analysis_task$result()
+      } else if (!is.null(restored_preview())) restored_preview() else analysis_task$result()
     })
     result_mode <- reactive({
       mode <- result()$provenance$selection$mode
@@ -1242,7 +1263,7 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
     output$status <- renderUI({
       if (identical(active_mode(), "all")) {
         if (is.null(full_result())) return(NULL)
-      } else {
+      } else if (is.null(restored_preview())) {
         s <- analysis_task$status()
         if (s == "initial") return(NULL)
         if (s == "running") return(div(class = "alert alert-info", "Analyzing the submitted exploratory preview. Samples run sequentially within this task; results appear after the audit completes."))
@@ -1280,7 +1301,7 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
       state_label <- if (identical(mode, "all")) {
         state <- job_state()
         if (is.null(state)) "Reading job state" else state$status
-      } else analysis_task$status()
+      } else if (!is.null(restored_preview())) "Restored" else analysis_task$status()
       div(class = "regshiny-context",
         strong(paste("Viewing:", label)),
         p(if (!is.null(source_identity)) paste0(source_identity$label, " · "),
@@ -1675,6 +1696,17 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
       active_mode = active_mode, active_job = active_job, job_state = job_state,
       single_submit_task = single_submit_task, resume_task = resume_task, batch_task = batch_task, batch_outcomes = batch_outcomes,
       job_dashboard = job_dashboard, association = association, bin_ratio_association = bin_ratio_association,
-      open_saved_job = open_saved_job, full_result = full_result))
+      open_saved_job = open_saved_job, full_result = full_result,
+      show_from_set = function(keys, queue = FALSE) {
+        req(is_active(), length(keys))
+        if (queue) {
+          updateTextAreaInput(session, "batch_queries", value = paste(keys, collapse = "\n"))
+          bslib::nav_select("result_tabs", "Jobs", session = session)
+        } else {
+          updateTextInput(session, "query", value = keys[[1L]])
+          bslib::nav_select("result_tabs", "Genotype comparison", session = session)
+          showNotification("Variant selected. Choose Find variant to load its DNA records.", type = "message")
+        }
+      }))
   })
 }

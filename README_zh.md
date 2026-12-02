@@ -8,7 +8,7 @@ Reg_Shiny 用 DNA VCF 的 genotype 分组，对照匹配 RNA-seq BAM 的 depth�
 2. 在 RStudio **Terminal** 执行：
 
    ```bash
-   git clone https://github.com/Luckyfruit88/Reg_R-shiny.git
+   git clone https://github.com/Luckyfruit88/Reg_Rshiny.git
    ```
 
    如 GitHub 要求认证，请使用自己已有权限的账号。GitHub 代码访问和 SCC 数据权限是两回事。
@@ -22,7 +22,7 @@ Reg_Shiny 用 DNA VCF 的 genotype 分组，对照匹配 RNA-seq BAM 的 depth�
 
    也可以打开 `app.R` 后点击 **Run App**。启动器会把缺失的 SCC 原生工具路径载入当前 R 会话，使用 `samtools/1.23 regtools/1.0.0 bcftools/1.23`。R 4.5.2 的共享库已提供所需 R 包；其他环境缺包时可执行 `source("scripts/install_dependencies.R")`，仅安装到个人 R library。
 
-首次启动会在 **Data sources** 自动准备 FHS：从原始对应表建立本用户的 VCF/BAM 清单，并建立 GENCODE v48 与 v50 区域索引（v50 每个账户首次约需 5 分钟）；界面显示当前阶段。准备完成后进入 WGS 页面，后续复用经过身份校验的本地缓存。无需复制 Jinjie 的配置、索引、作业目录或会话链接，也无需额外设置 `R_ENVIRON_USER`。
+首次启动，在 **Data sources → Output workspace** 选择持久化目录，再点击 **Prepare and connect**。FHS 配置会建立本账户的 VCF/BAM 清单与 GENCODE v48、v50 索引。再次打开同一工作区即可找到保存的数据集与结果。已显式配置的数据源可在启动时自动准备。
 
 ## 选择自己的 BAM / VCF
 
@@ -34,6 +34,14 @@ Reg_Shiny 用 DNA VCF 的 genotype 分组，对照匹配 RNA-seq BAM 的 depth�
 - 点击 **Prepare and connect**。成功后才切换数据源，旧数据的查询和图不会被当成新数据；失败时保留原连接。
 
 只有 BAM 时可以不填 VCF，使用 **Single BAM / demo**。[对应表与 VCF registry 示例](docs/DATA_SOURCES.md) 均为虚构样例，不含真实个体数据。
+
+## 对比一组 variant
+
+1. 打开 **Variant sets**，粘贴 1-based 坐标列表、上传 TSV/CSV，或填写 SCC 文件路径。选择输入组装、页顶 GENCODE 版本以及距剪接边界的窗口。原始 GLGC 表可使用 `chrom_hg38`、`pos_b38`、`ea`、`nea`。重现历史集合时请使用当时的名单或完整筛选条件。
+2. 点击 **Compare variants**。总表保留输入顺序及重复的 trait / credible-set 行，并列出 VCF 匹配状态、附近的剪接边界和已有 RNA 作业。可从选中行进入 **Variant details**，也可把缺少 RNA 作业的记录送到 **Jobs** 审核所需资源。
+3. **Variant summary TSV** 下载完整总表，**All comparison tables (.zip)** 下载全套明细。结果也会保存在 SCC 工作区。可在 **Data sources → Download destination on this computer** 选择浏览器所在电脑的目录。缺少选目录功能的浏览器使用自身的下载设置。
+
+**Splice-site usage** 将 SpliSER 拆分为输入验证、剪接位点读段计数、跨样本合并、SSE 导出和两组差异检验。输入格式、版本和验证方法见[使用说明](docs/SpliSER.md)。
 
 ## 查询和查看结果
 
@@ -66,7 +74,7 @@ Reg_Shiny 用 DNA VCF 的 genotype 分组，对照匹配 RNA-seq BAM 的 depth�
 
 ## 每位成员的文件与权限
 
-代码目录下 `.reg_shiny/uid-<uid>/` 保存本用户的私有配置、清单、GENCODE 索引与作业结果，均被 Git 排除。每个数据集有自己的作业存储，同一数据集可同时运行多个 variant 任务。每个任务独立保存准确的 VCF 记录、genotype/BAM 匹配、参数、代码快照、检查点、进度、日志与结果；某个任务失败不会停止其他任务。
+私有配置、清单、索引和结果存放在所选工作区的 `uid-<uid>/` 下。新 clone 可以直接打开同一工作区。旧版可选择原来的 `.reg_shiny` 目录读取历史。如需换目录，可用 **Recover results from an earlier version** 复制已验证的完结任务。仍在运行的作业继续使用原目录。
 
 默认 FHS 源数据需要已有 `mtdna-alcohol` 和 `sequencing` 权限。clone 代码不会新增数据权限。不要使用他人的私有 `.git`、缓存、用户作业目录或 OnDemand rnode 链接。
 

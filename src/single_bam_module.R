@@ -1,6 +1,8 @@
 # Single BAM / synthetic demo workspace. Sourced by app.R into its environment,
 # which provides backend, backend_file, annotation_backend and annotation_file.
 
+source("src/view_snapshots.R", local = TRUE)
+
 single_bam_ui <- function(id, bam_choices = character()) {
   ns <- NS(id)
   initial_source <- if (length(bam_choices)) "server" else "demo"
@@ -51,6 +53,7 @@ single_bam_ui <- function(id, bam_choices = character()) {
       DT::DTOutput(ns("evidence_table")),
       p("Each row represents one CIGAR N operation in an alignment. A read_id may appear more than once. Exports omit SEQ and QUAL.")),
     nav_panel("Export and audit",
+      uiOutput(ns("workspace_history")),
       downloadButton(ns("download_summary"), "Metrics CSV"),
       downloadButton(ns("download_junctions"), "Junction CSV"),
       downloadButton(ns("download_depth"), "Depth TSV"),
@@ -136,11 +139,15 @@ single_bam_server <- function(id, bundle, is_active = reactive(TRUE), annotation
   })
   launched_config <- reactiveVal(NULL)
   launched_contigs <- reactiveVal(NULL)
-  task <- ExtendedTask$new(function(cfg, source_file) {
+  store <- snapshot_store(bundle$profile_dir, "single-bam")
+  restored_view <- reactiveVal(NULL)
+  task <- ExtendedTask$new(function(cfg, source_file, store, settings) {
     promises::future_promise({
       e <- new.env(parent = globalenv())
       sys.source(source_file, envir = e)
-      e$analyze_bam(cfg)
+      result <- e$analyze_bam(cfg)
+      label <- paste(cfg$chrom, cfg$start1, cfg$end1, sep = "-")
+      snapshot_save(result, store, cfg$data_source_id, label, settings)
     }, seed = TRUE)
   }) |> bind_task_button("run")
   observeEvent(input$run, {
@@ -170,9 +177,21 @@ single_bam_server <- function(id, bundle, is_active = reactive(TRUE), annotation
     cfg$data_source_label <- bundle$label
     launched_config(cfg)
     launched_contigs(info)
-    task$invoke(cfg, backend_file)
+    restored_view(NULL)
+    task$invoke(cfg, backend_file, store, list(config = cfg, contigs = info,
+      target_start = input$target_start, target_end = input$target_end, delta = input$delta))
   })
-  result <- reactive({req(is_active()); task$result()})
+  snapshot_controls(input, output, session, store, bundle$id, task, is_active, function(saved) {
+    restored_view(saved$result)
+    launched_config(saved$settings$config)
+    launched_contigs(saved$settings$contigs)
+    for (key in c("target_start", "target_end", "delta"))
+      if (!is.null(saved$settings[[key]])) updateNumericInput(session, key, value = saved$settings[[key]])
+  })
+  result <- reactive({
+    req(is_active())
+    if (is.null(restored_view())) task$result() else restored_view()
+  })
   metrics <- reactive({
     r <- result()
     out <- tryCatch(backend$summarize_target(r, input$target_start, input$target_end, input$delta),
@@ -181,6 +200,10 @@ single_bam_server <- function(id, bundle, is_active = reactive(TRUE), annotation
     out
   })
   output$status <- renderUI({
+    if (!is.null(restored_view())) {
+      cfg <- launched_config()
+      return(div(class = "alert alert-info", "Opened saved BAM analysis · ", cfg$chrom, ":", cfg$start1, "–", cfg$end1))
+    }
     s <- task$status()
     if (s == "initial") return(p(if (identical(input$source, "demo")) "Synthetic demo ready: 4 reads, exact=2, near=1, and 50 junctions per 100 reads are expected." else "Choose a BAM, chromosome and analysis interval, then click Run analysis. The initial interval is an example."))
     if (s == "running") return(p("Analyzing the submitted parameter snapshot. Unverified counts are hidden until the analysis completes."))

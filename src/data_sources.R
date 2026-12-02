@@ -1,4 +1,4 @@
-# Private per-account, per-clone source profiles. No session-global environment
+# Private per-account source profiles in a persistent output workspace. No session-global environment
 # variables are changed. Input data/indexes remain read-only and outside Git.
 data_source_fields <- function() list(kind = "custom", label = "Custom data", build = "GRCh38",
   rna_map = "", bam_map = "", vcf_dir = "", vcf = "", vcf_registry = "", mapping = "",
@@ -50,7 +50,7 @@ data_source_uid <- function() {
 data_source_private_dir <- function(path, create = FALSE) {
   is_link <- function(path) { value <- Sys.readlink(path); length(value) == 1L && !is.na(value) && nzchar(value) }
   if (is_link(path)) stop("Private profile directories cannot be symbolic links.")
-  if (create && !dir.exists(path) && !dir.create(path, recursive = FALSE, mode = "0700"))
+  if (create && !dir.exists(path) && !dir.create(path, recursive = FALSE, mode = "0700", showWarnings = FALSE) && !dir.exists(path))
     stop("Cannot create a private profile directory.")
   if (!dir.exists(path) || is_link(path)) stop("Private profile directory is unavailable.")
   info <- file.info(path)
@@ -59,13 +59,78 @@ data_source_private_dir <- function(path, create = FALSE) {
   normalizePath(path, mustWork = TRUE)
 }
 
+# The preference contains one server path. Keep it outside the repository so a
+# new checkout under the same Unix account can reconnect without a Git command.
+data_source_preference_file <- function() {
+  file.path(tools::R_user_dir("RegShiny", "config"), "output-root.txt")
+}
+
+data_source_initial_root <- function(app_dir, preference = data_source_preference_file()) {
+  if (file.exists(preference)) {
+    lines <- readLines(preference, warn = FALSE)
+    if (length(lines) != 1L || !startsWith(lines, "/")) stop("The saved output folder setting is invalid. Choose a workspace.")
+    return(lines)
+  }
+  configured <- Sys.getenv("REGSHINY_OUTPUT_ROOT", "")
+  if (nzchar(configured)) return(data_source_workspace_path(configured))
+  legacy <- file.path(app_dir, ".reg_shiny")
+  if (dir.exists(file.path(legacy, paste0("uid-", data_source_uid()), "profiles"))) return(legacy)
+  file.path(dirname(app_dir), "Reg_Shiny_output", "regshiny-data")
+}
+
+data_source_workspace_path <- function(path) {
+  if (length(path) != 1L || is.na(path) || !nzchar(trimws(path)) || grepl("[[:cntrl:]]", path))
+    stop("Enter one absolute folder path on the R host.")
+  path <- sub("/+$", "", path.expand(trimws(path)))
+  if (!startsWith(path, "/") || any(strsplit(path, "/", fixed = TRUE)[[1L]] %in% c(".", "..")))
+    stop("Use an absolute folder path on the R host, without . or .. components.")
+  if (file.exists(path) && !dir.exists(path)) stop("The selected output path is a file.")
+  # Existing state roots can be opened directly, including older deployments
+  # with a custom name. A normal folder gets a dedicated child, so selecting a
+  # directory never adds an unconditional .gitignore rule to unrelated files.
+  if (basename(path) %in% c(".reg_shiny", "regshiny-data") ||
+      dir.exists(file.path(path, paste0("uid-", data_source_uid()), "profiles"))) path else file.path(path, "regshiny-data")
+}
+
+data_source_select_root <- function(path, app_dir, remember = TRUE,
+                                    preference = data_source_preference_file()) {
+  base <- data_source_workspace_path(path)
+  # For new workspaces, resolve even the non-existing suffix through its
+  # nearest real ancestor before testing whether it is inside the checkout.
+  resolved <- base
+  ancestor <- base
+  while (!file.exists(ancestor) && dirname(ancestor) != ancestor) ancestor <- dirname(ancestor)
+  if (file.exists(ancestor)) resolved <- paste0(normalizePath(ancestor), substring(base, nchar(ancestor) + 1L))
+  checkout <- normalizePath(app_dir)
+  legacy <- dir.exists(file.path(base, paste0("uid-", data_source_uid()), "profiles"))
+  if (!legacy && (identical(resolved, checkout) || startsWith(resolved, paste0(checkout, "/"))))
+    stop("Choose a persistent output folder outside the application checkout.")
+  uid <- data_source_state_root(app_dir, base)
+  probe <- tempfile(".write-check-", tmpdir = uid)
+  if (!file.create(probe, showWarnings = FALSE)) stop("The selected workspace is not writable.")
+  unlink(probe)
+  base <- dirname(uid)
+  if (remember) {
+    parent <- dirname(preference)
+    if (!dir.exists(parent) && !dir.create(parent, recursive = TRUE, mode = "0700") && !dir.exists(parent))
+      stop("Cannot create the private output preference directory.")
+    data_source_private_dir(parent)
+    tmp <- tempfile(".preference-", tmpdir = parent)
+    on.exit(unlink(tmp), add = TRUE)
+    writeLines(base, tmp)
+    Sys.chmod(tmp, "0600")
+    if (!file.rename(tmp, preference)) stop("Cannot save the output folder setting.")
+  }
+  base
+}
+
 data_source_state_root <- function(app_dir = getwd(), state_root = NULL) {
   app_dir <- normalizePath(app_dir, mustWork = TRUE)
-  base <- if (is.null(state_root)) file.path(app_dir, ".reg_shiny") else path.expand(state_root)
+  base <- if (is.null(state_root)) data_source_initial_root(app_dir) else path.expand(state_root)
   if (!startsWith(base, "/")) stop("State root must be an absolute persistent path.")
   link <- Sys.readlink(base)
   if (length(link) == 1L && !is.na(link) && nzchar(link)) stop("State root cannot be a symbolic link.")
-  if (!dir.exists(base) && !dir.create(base, recursive = TRUE, mode = "0700"))
+  if (!dir.exists(base) && !dir.create(base, recursive = TRUE, mode = "0700", showWarnings = FALSE) && !dir.exists(base))
     stop("The clone/state location is not writable; choose a writable persistent state_root.")
   base <- normalizePath(base, mustWork = TRUE)
   mode <- as.integer(file.info(base)$mode)
@@ -288,7 +353,7 @@ data_source_profile_path <- function(profile_dir, app_dir, state_root = NULL) {
   root <- data_source_state_root(app_dir, state_root)
   if (length(profile_dir) != 1L || !startsWith(profile_dir, "/") ||
       dirname(profile_dir) != file.path(root, "profiles") || !grepl("^(fhs|custom)-[0-9a-f]{20}$", basename(profile_dir)))
-    stop("Select a saved profile from this clone and the current account.")
+    stop("Select a saved profile from this workspace and the current account.")
   data_source_private_dir(profile_dir)
 }
 
@@ -298,8 +363,7 @@ load_data_profile <- function(profile_dir, app_dir = getwd(), state_root = NULL)
   path <- file.path(profile_dir, "profile.rds")
   config <- readRDS(path)
   if (!is.list(config) || !identical(config$schema, "regshiny-source-profile-v1") ||
-      !identical(config$id, basename(profile_dir)) || !identical(config$owner_uid, data_source_uid()) ||
-      !identical(config$app_dir, app_dir)) stop("Saved profile identity does not match this clone/account.")
+      !identical(config$id, basename(profile_dir)) || !identical(config$owner_uid, data_source_uid())) stop("Saved profile identity does not match this workspace/account.")
   if (!identical(config$source_identity, data_source_identity(config$spec)))
     stop("A configured source changed. Prepare a new profile before loading these data; old job history remains in its original profile.")
   if (!identical(unname(tools::md5sum(names(config$file_md5))), unname(config$file_md5)))
@@ -374,7 +438,7 @@ list_data_profiles <- function(app_dir = getwd(), state_root = NULL) {
     data_source_profile_path(path, normalizePath(app_dir), state_root)
     if (!file.exists(file.path(path, "profile.rds"))) return(NULL)
     config <- readRDS(file.path(path, "profile.rds"))
-    if (!identical(config$schema, "regshiny-source-profile-v1") || !identical(config$app_dir, normalizePath(app_dir)) ||
+    if (!identical(config$schema, "regshiny-source-profile-v1") || !identical(config$id, basename(path)) ||
         !identical(config$owner_uid, data_source_uid())) return(NULL)
     data.frame(profile_dir = path, id = config$id, label = config$spec$label,
       kind = config$spec$kind, created_at = config$created_at, stringsAsFactors = FALSE)
@@ -411,8 +475,27 @@ prepare_data_profile <- function(spec, app_dir = getwd(), state_root = NULL, pro
   publish("Validating source configuration and private state location.")
   spec <- data_source_normalize_spec(spec, app_dir)
   identity <- data_source_identity(spec)
-  id <- paste0(spec$kind, "-", substr(data_source_hash(list(schema = "regshiny-source-profile-v1",
-    app_dir = app_dir, spec = spec, identity = identity)), 1L, 20L))
+  # A source identity survives replacing or relocating the code checkout.
+  id <- paste0(spec$kind, "-", substr(data_source_hash(list(schema = "regshiny-source-profile-v2",
+    spec = spec, identity = identity)), 1L, 20L))
+  if (!dir.exists(file.path(root, "profiles", id))) {
+    # v1 IDs included their checkout path. Keep the original ID so frozen
+    # job requests still join the same source profile in a newer checkout.
+    candidates <- list.dirs(file.path(root, "profiles"), recursive = FALSE, full.names = TRUE)
+    for (candidate in candidates[startsWith(basename(candidates), paste0(spec$kind, "-"))]) {
+      old <- tryCatch({
+        data_source_profile_path(candidate, app_dir, state_root)
+        path <- file.path(candidate, "profile.rds")
+        if (file.exists(path)) readRDS(path)
+      }, error = function(e) NULL)
+      if (identical(old$schema, "regshiny-source-profile-v1") && identical(old$id, basename(candidate)) &&
+          identical(old$owner_uid, data_source_uid()) && identical(old$spec, spec) &&
+          identical(old$source_identity, identity)) {
+        id <- old$id
+        break
+      }
+    }
+  }
   profile_dir <- data_source_private_dir(file.path(root, "profiles", id), create = TRUE)
   if (is.null(progress_file)) progress_file <- file.path(profile_dir, "progress.json")
   lock <- data_source_lock(file.path(profile_dir, ".prepare.lock"), app_dir)
@@ -476,7 +559,7 @@ prepare_data_profile <- function(spec, app_dir = getwd(), state_root = NULL, pro
     annotation_db <- tryCatch({
       db <- data_source_annotation_db_path(root, app_dir, spec$annotation_gtf, "48", spec$reference_fasta)
       if (!file.exists(db)) {
-        if (!isTRUE(build_annotation)) stop("GENCODE index has not been prepared for this clone.")
+        if (!isTRUE(build_annotation)) stop("GENCODE index has not been prepared in this workspace.")
         stage <- "PREPARING_ANNOTATION"
         db <- data_source_build_annotation(root, app_dir, spec$annotation_gtf, "48", spec$reference_fasta, publish)
       }

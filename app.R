@@ -47,6 +47,8 @@ interpretation_file <- normalizePath("src/interpretation_backend.R", mustWork = 
 source("src/interpretation_module.R", local = TRUE)
 source("src/variant_module.R", local = TRUE)
 source("src/data_sources_module.R", local = TRUE)
+source("src/batch_compare.R", local = TRUE)
+source("src/spliser_module.R", local = TRUE)
 source("src/single_bam_module.R", local = TRUE)
 app_dir <- normalizePath(getwd(), mustWork = TRUE)
 source_file <- normalizePath("src/data_sources.R", mustWork = TRUE)
@@ -73,12 +75,16 @@ bundle_annotation <- function(bundle, release) {
 
 ui <- page_navbar(
   title = "Reg_Shiny", id = "workspace", selected = "Data sources", fillable = FALSE,
+  theme = bs_theme(version = 5, primary = "#175c63"),
   # The version query makes a browser fetch the stylesheet again after an update instead of using its cached copy.
   header = tagList(tags$head(tags$link(rel = "stylesheet", href = paste0("frontend.css?v=", as.integer(file.info("www/frontend.css")$mtime))),
-      tags$script(src = paste0("plot_hover.js?v=", as.integer(file.info("www/plot_hover.js")$mtime)))),
+      tags$script(src = paste0("plot_hover.js?v=", as.integer(file.info("www/plot_hover.js")$mtime))),
+      tags$script(src = paste0("local_exports.js?v=", as.integer(file.info("www/local_exports.js")$mtime)))),
     uiOutput("active_data_banner", role = "status", `aria-live` = "polite")),
-  nav_panel("Data sources", data_sources_ui("sources")),
-  nav_panel("WGS genotype comparison", uiOutput("variant_workspace")),
+  nav_panel("Data sources", div(class = "regshiny-page", h2("Data and output"), data_sources_ui("sources"))),
+  nav_panel("Variant sets", div(class = "regshiny-page", batch_compare_ui("sets"))),
+  nav_panel("Variant details", value = "WGS genotype comparison", uiOutput("variant_workspace")),
+  nav_panel("Splice-site usage", div(class = "regshiny-page", spliser_ui("spliser"))),
   nav_panel("Single BAM / demo", uiOutput("single_workspace")),
   nav_spacer(),
   # Annotation release for every GENCODE view; RNA counts do not depend on it.
@@ -91,12 +97,29 @@ server <- function(input, output, session) {
   release <- reactive(if (is.null(input$gencode_release)) "48" else input$gencode_release)
   demo_bundle <- list(id = "unconfigured", label = "Unconfigured / synthetic demo", bam_choices = character(),
     variant_resources = unavailable, annotation_resources = unavailable, splice_reference = unavailable, job_root = NULL)
-  current_view <- reactiveVal(list(generation = 0L, variant_id = NULL, single_id = "single_0", bundle = demo_bundle))
+  demo_view <- list(generation = 0L, variant_id = NULL, single_id = "single_0", bundle = demo_bundle)
+  current_view <- reactiveVal(demo_view)
+  details <- reactiveVal(NULL)
   single_bam_server("single_0", demo_bundle, is_active = reactive(identical(current_view()$generation, 0L)))
   sources <- data_sources_server("sources", source_api, source_file, app_dir, startup_spec = startup_spec)
+  bundle <- reactive(current_view()$bundle)
+  spliser_server("spliser", bundle, release, app_dir)
+  open_details <- function(keys, queue = FALSE) {
+    controller <- details()
+    req(!is.null(controller))
+    nav_select("workspace", "WGS genotype comparison", session = session)
+    controller$show_from_set(keys, queue)
+  }
+  batch_compare_server("sets", bundle, reactive(bundle_annotation(bundle(), release())), job_api,
+    on_queue = function(keys) open_details(keys, TRUE), on_record = function(key) open_details(key))
   generation <- 0L
   observeEvent(sources$bundle(), {
-    b <- sources$bundle(); req(!is.null(b))
+    b <- sources$bundle()
+    if (is.null(b)) {
+      current_view(demo_view)
+      details(NULL)
+      return()
+    }
     generation <<- generation + 1L
     local({
       frozen_bundle <- b
@@ -105,23 +128,25 @@ server <- function(input, output, session) {
       single_id <- paste0("single_", this_generation)
       current_view(list(generation = this_generation, variant_id = variant_id, single_id = single_id, bundle = frozen_bundle))
       enabled <- reactive(identical(current_view()$generation, this_generation))
-      variant_server(variant_id, backend, frozen_bundle$variant_resources, backend_file, variant_file,
+      details(variant_server(variant_id, backend, frozen_bundle$variant_resources, backend_file, variant_file,
         job_api = job_api, job_source = job_source, job_root = frozen_bundle$job_root,
         annotation_resources = reactive(bundle_annotation(frozen_bundle, release())), annotation_file = annotation_file,
         splice_reference = frozen_bundle$splice_reference, splice_file = splice_file,
         interpretation_file = interpretation_file,
-        source_identity = list(id = frozen_bundle$id, label = frozen_bundle$label), is_active = enabled)
+        source_identity = list(id = frozen_bundle$id, label = frozen_bundle$label), is_active = enabled))
       single_bam_server(single_id, frozen_bundle, is_active = enabled,
         annotation = reactive(bundle_annotation(frozen_bundle, release())))
     })
-    bslib::nav_select("workspace", if (inherits(b$variant_resources, "error")) "Single BAM / demo" else "WGS genotype comparison", session = session)
-  }, ignoreNULL = TRUE)
+    if (identical(input$workspace, "Data sources"))
+      bslib::nav_select("workspace", if (inherits(b$variant_resources, "error")) "Single BAM / demo" else "WGS genotype comparison", session = session)
+  }, ignoreNULL = FALSE)
   output$active_data_banner <- renderUI({
     b <- current_view()$bundle
-    if (identical(b$id, "unconfigured")) return(helpText("Prepare a dataset in Data sources. The synthetic demo remains available while preparation runs."))
-    div(class = "regshiny-context",
-      strong(paste("Connected dataset:", b$label)),
-      if (!inherits(b$variant_resources, "error")) span(" · ", b$variant_resources$build),
+    if (identical(b$id, "unconfigured")) return(div(class = "regshiny-source-strip", "No dataset connected",
+      span("Choose an output folder and dataset in Data sources.")))
+    div(class = "regshiny-source-strip",
+      strong(b$label),
+      if (!inherits(b$variant_resources, "error")) span(b$variant_resources$build),
       tags$details(tags$summary("Source identity"), code(b$id)))
   })
   output$variant_workspace <- renderUI({
@@ -129,6 +154,8 @@ server <- function(input, output, session) {
     if (is.null(v$variant_id)) return(p("Connect FHS or custom SCC files in Data sources to start a WGS lookup."))
     variant_ui(v$variant_id)
   })
+  # The variant-set handoff can target this form before its tab is first opened.
+  outputOptions(output, "variant_workspace", suspendWhenHidden = FALSE)
   output$single_workspace <- renderUI({
     v <- current_view(); single_bam_ui(v$single_id, v$bundle$bam_choices)
   })

@@ -9,7 +9,7 @@
 #
 # FILE holds one variant per line as chrom:pos:REF:ALT (GRCh38, 1-based, as in the app); empty lines and lines
 # starting with # are skipped. --annotation-db is a GENCODE index prepared by the app
-# (.reg_shiny/<user>/resources/gencode<release>-*/annotation.sqlite) and --reference its indexed FASTA; both
+# (<workspace>/uid-<uid>/resources/gencode<release>-*/annotation.sqlite) and --reference its indexed FASTA; both
 # default to REGSHINY_ANNOTATION_DB and REGSHINY_REFERENCE_FASTA. Rows are appended as they are computed, so an
 # interrupted run keeps what it has; variants already in TABLE.csv are skipped. --json-dir also writes each
 # variant's full tables as JSON. A variant takes about 10 to 30 seconds: run long lists as a cluster job.

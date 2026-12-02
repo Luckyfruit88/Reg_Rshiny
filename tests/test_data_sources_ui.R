@@ -7,6 +7,8 @@ source("src/data_sources_module.R")
 future::plan(future::sequential)
 scratch <- tempfile("source-ui-"); dir.create(scratch)
 source_file <- file.path(scratch, "sources_fixture.R")
+Sys.setenv(R_USER_CONFIG_DIR = file.path(scratch, "config"),
+           REGSHINY_OUTPUT_ROOT = paste0(scratch, "-initial"))
 writeLines(c(
   'default_fhs_spec <- function() list(kind="fhs",label="FHS fixture",build="GRCh38")',
   'custom_source_spec <- function(...) c(list(kind="custom"),list(...))',
@@ -15,7 +17,7 @@ writeLines(c(
   '  if (spec$label == "FAIL") stop("Synthetic invalid source; exact mapping did not validate")',
   '  if (spec$label == "Slow old request") Sys.sleep(.25)',
   '  id <- paste0(spec$kind,"-",gsub("[^A-Za-z0-9]","_",spec$label))',
-  '  root <- file.path(app_dir,"profiles");dir.create(root,showWarnings=FALSE)',
+  '  root <- file.path(state_root,"profiles");dir.create(root,recursive=TRUE,showWarnings=FALSE)',
   '  path <- file.path(root,id);dir.create(path,showWarnings=FALSE)',
   '  bam <- if (!is.null(spec$bam) && nzchar(spec$bam)) spec$bam else paste0("/synthetic/",id,".bam")',
   '  bundle <- list(id=id,label=spec$label,variant_resources=list(build=spec$build,vcf_registry=data.frame(chrom="chr1"),',
@@ -25,7 +27,7 @@ writeLines(c(
   '  saveRDS(bundle,file.path(path,"bundle.rds"));bundle',
   '}',
   'list_data_profiles <- function(app_dir,state_root=NULL) {',
-  '  files<-list.files(file.path(app_dir,"profiles"),pattern="bundle.rds",recursive=TRUE,full.names=TRUE)',
+  '  files<-list.files(file.path(state_root,"profiles"),pattern="bundle.rds",recursive=TRUE,full.names=TRUE)',
   '  if (!length(files)) return(data.frame(profile_dir=character(),id=character(),label=character()))',
   '  do.call(rbind,lapply(files,function(f){b<-readRDS(f);data.frame(profile_dir=dirname(f),id=b$id,label=b$label)}))',
   '}',
@@ -34,7 +36,8 @@ writeLines(c(
   '  readRDS(file.path(profile_dir,"bundle.rds"))',
   '}'
 ), source_file)
-source_api <- new.env(parent = globalenv()); sys.source(source_file, envir = source_api)
+source_api <- new.env(parent = globalenv()); sys.source("src/data_sources.R", envir = source_api)
+sys.source(source_file, envir = source_api)
 stopifnot(inherits(data_sources_ui("source_test"), "shiny.tag"))
 stopifnot(regshiny_ui_worker_count("1", "") == 1L, regshiny_ui_worker_count("2", "") == 1L,
   regshiny_ui_worker_count("3", "") == 2L, regshiny_ui_worker_count("32", "") == 2L,
@@ -80,6 +83,11 @@ shiny::testServer(data_sources_server,
     session$setInputs(load=2); await_source(source_task, session)
     stopifnot(isolate(active_bundle())$id == fhs$id)
     last_bundle <<- b
+    fresh <- paste0(scratch, "-external")
+    session$setInputs(output_folder = fresh, apply_folder = 1)
+    stopifnot(is.null(isolate(active_bundle())), nrow(isolate(saved_profiles())) == 0L,
+      identical(isolate(root()), normalizePath(file.path(fresh, "regshiny-data"))),
+      identical(source_api$data_source_initial_root(scratch), isolate(root())))
   })
 # Another browser session starts with its own FHS choice; no global selection was mutated.
 shiny::testServer(data_sources_server,
@@ -109,6 +117,8 @@ future::plan(future::sequential)
 # Exercise the actual app controller with lightweight viewer stubs. Every
 # successful switch must instantiate new namespaces and deactivate old ones.
 registered <- new.env(parent = emptyenv())
+spliser_server <- function(id, bundle, release, app_dir) registered$spliser_bundle <- bundle
+batch_compare_server <- function(id, bundle, ...) registered$compare_bundle <- bundle
 variant_server <- function(id, backend, resources, backend_file, variant_file, ..., annotation_resources = NULL,
                            source_identity = NULL, is_active = reactive(TRUE)) {
   force(resources); force(source_identity)
@@ -153,7 +163,14 @@ shiny::testServer(server, {
   stopifnot(inherits(v50, "error"), grepl("GENCODE v50 is not available", conditionMessage(v50), fixed = TRUE))
   session$setInputs(gencode_release = "48")
   stopifnot(identical(isolate(registered[[second$variant_id]]$annotation()), v48))
+  session$setInputs(`sources-output_folder` = paste0(scratch, "-empty"), `sources-apply_folder` = 1)
+  session$flushReact()
+  reset <- isolate(current_view())
+  stopifnot(identical(reset$bundle$id, "unconfigured"), is.null(isolate(details())),
+    !isolate(registered[[second$variant_id]]$active()), !isolate(registered[[second$single_id]]$active()),
+    identical(isolate(registered$spliser_bundle()$id), "unconfigured"),
+    identical(isolate(registered$compare_bundle()$id), "unconfigured"))
 })
 if (is.na(original_environment)) Sys.unsetenv("REGSHINY_VCF_MANIFEST") else Sys.setenv(REGSHINY_VCF_MANIFEST = original_environment)
-unlink(scratch, recursive = TRUE)
+unlink(c(scratch, paste0(scratch, "-external"), paste0(scratch, "-initial"), paste0(scratch, "-empty")), recursive = TRUE)
 cat("DATA_SOURCES_UI_TESTS_OK\n")
