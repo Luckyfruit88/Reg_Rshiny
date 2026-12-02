@@ -1582,7 +1582,13 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
     })
     depth_display <- reactive(switch(depth_scale(), normalized = normalized_depth(), relative = relative_depth(), NULL))
     output$depth_plot <- renderPlot(hover_send(session, "depth_plot",
-      plot_variant_depth(result(), launched_config(), group_colors(), depth_display())), execOnResize = TRUE)
+      plot_variant_depth(result(), launched_config(), group_colors(), depth_display())),
+      width = function() {
+        width <- session$clientData[[paste0("output_", session$ns("depth_plot"), "_width")]]
+        req(length(width) == 1L, is.finite(width))
+        validate(need(width >= 160L, "Widen the viewer to display RNA read depth."))
+        width
+      }, execOnResize = TRUE)
     output$junction_chart <- renderUI({
       n <- max(1L, nrow(result()$group_summary))
       plotOutput(session$ns("junction_plot"), height = max(260, 170 * n))
