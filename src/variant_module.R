@@ -502,18 +502,18 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
         e <- new.env(parent = globalenv())
         sys.source(source_file, envir = e)
         sys.source(variant_source, envir = e)
-        e$lookup_variants(res, query)
+        list(query = query, records = e$lookup_variants(res, query))
       }, seed = TRUE)
     }) |> bslib::bind_task_button("lookup")
-    observeEvent(input$lookup, {
+    start_lookup <- function(query) {
       req(is_active())
       if (!resource_ok) {
         showNotification(conditionMessage(resources), type = "error", duration = 10)
         bslib::update_task_button("lookup", state = "ready", session = session)
         return()
       }
-      query <- trimws(input$query)
-      if (!nzchar(query)) {
+      query <- trimws(query)
+      if (length(query) != 1L || !nzchar(query)) {
         showNotification("Enter a variant coordinate such as chr1:123456.", type = "error")
         bslib::update_task_button("lookup", state = "ready", session = session)
         return()
@@ -522,8 +522,14 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
       lookup_revision(lookup_revision() + 1L)
       updateSelectInput(session, "record", choices = character())
       lookup_task$invoke(resources, query, backend_file, variant_file)
+    }
+    observeEvent(input$lookup, start_lookup(input$query))
+    records <- reactive({
+      req(is_active())
+      value <- lookup_task$result()
+      req(identical(value$query, lookup_query()))
+      value$records
     })
-    records <- reactive({req(is_active()); lookup_task$result()})
     observeEvent(lookup_task$status(), {
       req(is_active())
       if (lookup_task$status() != "success") return()
@@ -1705,7 +1711,7 @@ variant_server <- function(id, backend, resources, backend_file, variant_file,
         } else {
           updateTextInput(session, "query", value = keys[[1L]])
           bslib::nav_select("result_tabs", "Genotype comparison", session = session)
-          showNotification("Variant selected. Choose Find variant to load its DNA records.", type = "message")
+          start_lookup(keys[[1L]])
         }
       }))
   })

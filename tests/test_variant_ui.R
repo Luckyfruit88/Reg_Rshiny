@@ -18,8 +18,8 @@ fixture_file <- tempfile("regshiny-ui-fixture-", fileext = ".R")
 writeLines(c(
   'lookup_variants <- function(resources, query) {',
   '  if (query == "chr1:999") stop("Synthetic lookup failure")',
-  '  n <- if (query == "chr1:100") 2L else if (query == "chr1:200") 1L else 0L',
-  '  data.frame(record_id = seq_len(n), chrom = rep("chr1", n), pos1 = rep(if (query == "chr1:200") 200L else 100L, n),',
+  '  n <- if (query == "chr1:100") 2L else if (query %in% c("chr1:200", "chr1:200:A:G")) 1L else 0L',
+  '  data.frame(record_id = seq_len(n), chrom = rep("chr1", n), pos1 = rep(if (query %in% c("chr1:200", "chr1:200:A:G")) 200L else 100L, n),',
   '    id = rep("synthetic", n), ref = rep("A", n), alt = c("G", "T")[seq_len(n)],',
   '    qual = rep("50", n), filter = rep("PASS", n), build = rep("SYNTHETIC", n), vcf = rep("synthetic.vcf.gz", n), contig_length = rep(220L, n))',
   '}',
@@ -149,6 +149,12 @@ shiny::testServer(variant_server,
     session$setInputs(saved_view = saved[[1L]], restore_view = 1)
     stopifnot(isolate(result())$variant$pos1 == 100L, isolate(restored_job()),
       isolate(launched_config())$start1 == 50L)
+    # Set-to-detail navigation performs an exact indexed lookup, even before the
+    # browser echoes the updated text field; RNA jobs still need their own action.
+    session$returned$show_from_set("chr1:200:A:G")
+    await_task(lookup_task, session)
+    stopifnot(identical(isolate(lookup_query()), "chr1:200:A:G"),
+      nrow(isolate(records())) == 1L, isolate(records())$pos1 == 200L)
     # Unconfigured full mode never falls back to sampling, nor relabels old preview.
     session$setInputs(sampling_mode = "all", run = 7)
     stopifnot(isolate(active_mode()) == "preview", isolate(result_mode()) == "preview", isolate(results_stale()))
