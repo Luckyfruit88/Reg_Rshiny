@@ -4,7 +4,7 @@ Reg_Shiny 用 DNA VCF 的 genotype 分组，对照匹配 RNA-seq BAM 的 depth�
 
 ## 在 Interactive RStudio Server 启动
 
-1. 在 SCC OnDemand 新建 **RStudio Server**，选择 **R 4.5.2、3 核、无 GPU** 和你有权限使用的项目，Extra qsub options 填 `-l mem_per_core=4G`。使用自己可写的持久化项目目录；首次 GENCODE 索引约需 1 GB，不要把缓存和作业结果放在节点临时目录。
+1. 在 SCC OnDemand 新建 **RStudio Server**，选择 **R 4.5.2、3 核、无 GPU** 和你有权限使用的项目，Extra qsub options 填 `-l mem_per_core=4G`。使用自己可写的持久化项目目录；v48 和 v50 两个 GENCODE 索引合计约需 3 GB，另需空间存放结果，不要把缓存和作业结果放在节点临时目录。
 2. 在 RStudio **Terminal** 执行：
 
    ```bash
@@ -39,7 +39,7 @@ Reg_Shiny 用 DNA VCF 的 genotype 分组，对照匹配 RNA-seq BAM 的 depth�
 
 1. 打开 **Variant sets**，粘贴 1-based 坐标列表、上传 TSV/CSV，或填写 SCC 文件路径。选择输入组装、页顶 GENCODE 版本以及距剪接边界的窗口。原始 GLGC 表可使用 `chrom_hg38`、`pos_b38`、`ea`、`nea`。重现历史集合时请使用当时的名单或完整筛选条件。
 2. 点击 **Compare variants**。总表保留输入顺序及重复的 trait / credible-set 行，并列出 VCF 匹配状态、附近的剪接边界和已有 RNA 作业。可从选中行进入 **Variant details**，也可把缺少 RNA 作业的记录送到 **Jobs** 审核所需资源。
-3. **Variant summary TSV** 下载完整总表，**All comparison tables (.zip)** 下载全套明细。结果也会保存在 SCC 工作区。可在 **Data sources → Download destination on this computer** 选择浏览器所在电脑的目录。缺少选目录功能的浏览器使用自身的下载设置。
+3. **Variant summary TSV** 下载完整总表，**All comparison tables (.zip)** 下载全套明细。结果也会保存在 SCC 工作区。RNA 作业完成后，重新打开对比并点击 **Refresh evidence**，即可按原输入、版本和窗口生成新快照。可在 **Data sources → Download destination on this computer** 选择浏览器所在电脑的目录。缺少选目录功能的浏览器使用自身的下载设置。
 
 **Splice-site usage** 将 SpliSER 拆分为输入验证、剪接位点读段计数、跨样本合并、SSE 导出和两组差异检验。输入格式、版本和验证方法见[使用说明](docs/SpliSER.md)。
 

@@ -53,8 +53,13 @@ def problems(geometry: dict) -> list[str]:
     return issues
 
 
-def ready(page) -> None:
+def open_audit(page) -> None:
+    page.get_by_text("Audit and exports", exact=True).click()
     page.locator(AUDIT).click()
+
+
+def ready(page) -> None:
+    open_audit(page)
     page.wait_for_function("""() => window.jQuery && jQuery.fn && jQuery.fn.dataTable &&
       jQuery.fn.dataTable.isDataTable(document.querySelector('#audit-samples .dataTables_scrollBody table')) &&
       jQuery.fn.dataTable.isDataTable(document.querySelector('#audit-genotypes .dataTables_scrollBody table')) &&
@@ -150,7 +155,7 @@ def main() -> None:
         page.wait_for_function("""() => ['samples','genotypes'].every(field =>
           jQuery('#audit-' + field + ' .dataTables_scrollBody table').DataTable().page.info().recordsDisplay === 75)""")
         page.locator(OTHER).click()
-        page.locator(AUDIT).click()
+        open_audit(page)
         page.wait_for_timeout(300)
         check(page, "return-from-hidden-tab", results)
         for width, height in ((1280, 800), (768, 900)):

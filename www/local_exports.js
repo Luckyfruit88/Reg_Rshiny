@@ -7,8 +7,8 @@
 
   function filename(response) {
     const disposition = response.headers.get("Content-Disposition") || "";
-    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    const plain = /filename="([^"]+)"|filename=([^;]+)/i.exec(disposition);
+    const encoded = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^';]*'([^;]+)/i.exec(disposition);
+    const plain = /(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(disposition);
     const name = encoded ? decodeURIComponent(encoded[1].trim()) :
       plain ? (plain[1] || plain[2]).trim() : "";
     if (!name || name === "." || name === ".." || /[/\\\x00-\x1f]/.test(name))
@@ -21,12 +21,37 @@
     if (!response.ok || !response.body) throw new Error("The download could not be read.");
     const name = filename(response);
     // Unique file names avoid replacing existing files, even for simultaneous downloads.
-    const key = crypto.randomUUID();
     const dot = name.lastIndexOf(".");
-    const target = dot > 0 ? name.slice(0, dot) + "-" + key + name.slice(dot) : name + "-" + key;
+    let target;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const key = crypto.randomUUID();
+      target = dot > 0 ? name.slice(0, dot) + "-" + key + name.slice(dot) : name + "-" + key;
+      try {
+        await destination.getFileHandle(target);
+      } catch (error) {
+        if (error.name === "NotFoundError") break;
+        throw error;
+      }
+      target = null;
+    }
+    if (!target) throw new Error("Could not allocate an unused filename.");
     const file = await destination.getFileHandle(target, { create: true });
-    const stream = await file.createWritable();
-    await response.body.pipeTo(stream);
+    try {
+      const stream = await file.createWritable();
+      await response.body.pipeTo(stream);
+    } catch (error) {
+      // An aborted write rolls back its contents but leaves the newly created
+      // empty directory entry. Remove only this export's original, empty file.
+      try {
+        const current = await destination.getFileHandle(target);
+        if (await current.isSameEntry(file) && (await current.getFile()).size === 0)
+          await destination.removeEntry(target);
+      } catch (cleanupError) {
+        if (cleanupError.name !== "NotFoundError")
+          throw new Error("Saving failed. Check " + target + " for an incomplete file.");
+      }
+      throw error;
+    }
     report("Saved " + target + " in " + destination.name + ".");
   }
 

@@ -65,3 +65,9 @@ For parallel-job changes, submit at least three distinct exact variants from one
 Private run-specific receipts, manifests, data and screenshots belong in the user's validation/state location. Do not commit them or label a current checkout verified based only on an unrelated historical `validation_status.json` or stale checksum file.
 
 Repository access, SCC source-file permissions, software correctness and biological interpretation are separate checks. Other members use their own authenticated GitHub/SCC accounts; an owner's successful run does not claim an independent member login was tested.
+
+### Variant sets, workspaces and SpliSER
+
+The standard runner covers workspace reconnection, verified legacy history, full input-row retention for a 508-query synthetic fixture, allele ambiguity, saved evidence and TSV/ZIP integrity. For native splice counts and the optional two-group model, run the commands in [SpliSER](SpliSER.md) with the pinned Python environment and edgeR. With Node.js, Playwright and Chromium available, run `node tests/test_local_exports_browser.cjs` to exercise local folder downloads. The test uses a real browser-backed temporary directory and simulates the operating system's folder grant.
+
+The batch interface follows Ensembl VEP's result-table, record-inspection and full-download workflow and NCBI's list-to-record navigation. Reg_Shiny retains its own coordinate definitions, configured VCF records, GENCODE junctions and run-specific RNA counts. [Ensembl VEP results](https://www.ensembl.org/info/docs/tools/vep/online/results.html) · [NCBI Variation Viewer](https://www.ncbi.nlm.nih.gov/variation/view/help/)

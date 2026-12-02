@@ -14,25 +14,35 @@ regshiny_ui_worker_count <- function(slots = Sys.getenv("NSLOTS", "1"), override
 
 data_sources_ui <- function(id) {
   ns <- shiny::NS(id)
+  # textInput is debounced in the browser. Send the visible path and its
+  # action in one message so a fast click always acts on the edited folder.
+  path_button <- function(action, field, label) shiny::tags$button(
+    id = ns(action), type = "button", class = "btn btn-default",
+    `data-path-input` = ns(field),
+    onclick = paste(
+      "const path = document.getElementById(this.dataset.pathInput).value;",
+      "this.dataset.sequence = String(Number(this.dataset.sequence || 0) + 1);",
+      "Shiny.setInputValue(this.id, {path, sequence: this.dataset.sequence}, {priority: 'event'});"),
+    label)
   shiny::div(
     bslib::card(bslib::card_header("Output workspace"),
       shiny::uiOutput(ns("workspace_status")),
       shiny::textInput(ns("output_folder"), "Output folder on the R host", placeholder = "/absolute/path/to/output"),
-      shiny::actionButton(ns("apply_folder"), "Open or create workspace"),
+      path_button("apply_folder", "output_folder", "Open or create workspace"),
       shiny::helpText("Choose an existing or new SCC folder. With R running locally, enter a local folder. For local exports, use Download destination on this computer and click the result’s Download button."),
       shiny::tags$details(class = "regshiny-local-exports",
-      shiny::tags$summary("Download destination on this computer"),
-      shiny::p("Choose a local folder for files you download from this page. Your analysis workspace stays on the R host."),
-      shiny::tags$label(`for` = "export-subfolder", "New subfolder (optional)"),
-      shiny::tags$input(id = "export-subfolder", type = "text", class = "form-control", maxlength = 100),
-      shiny::div(class = "regshiny-actions",
-        shiny::tags$button(id = "export-pick", type = "button", class = "btn btn-outline-primary", "Choose local folder"),
-        shiny::tags$button(id = "export-clear", type = "button", class = "btn btn-outline-secondary", hidden = NA, "Use browser downloads")),
-      shiny::tags$p(id = "export-state", role = "status", `aria-live` = "polite", "Downloads use your browser settings.")),
+        shiny::tags$summary("Download destination on this computer"),
+        shiny::p("Choose a local folder for files you download from this page. Your analysis workspace stays on the R host."),
+        shiny::tags$label(`for` = "export-subfolder", "New subfolder (optional)"),
+        shiny::tags$input(id = "export-subfolder", type = "text", class = "form-control", maxlength = 100),
+        shiny::div(class = "regshiny-actions",
+          shiny::tags$button(id = "export-pick", type = "button", class = "btn btn-outline-primary", "Choose local folder"),
+          shiny::tags$button(id = "export-clear", type = "button", class = "btn btn-outline-secondary", hidden = NA, "Use browser downloads")),
+        shiny::tags$p(id = "export-state", role = "status", `aria-live` = "polite", "Downloads use your browser settings.")),
       shiny::tags$details(shiny::tags$summary("Recover results from an earlier version"),
         shiny::p("Open the previous .reg_shiny folder above to view its original profiles and running jobs. To keep finished results outside the old checkout, open a new workspace first, then copy its profiles, private GENCODE indexes, saved interactive previews and verified full jobs here. Allow space for these copies. To reopen batch comparison or SpliSER results, select their existing external workspace."),
         shiny::textInput(ns("recover_from"), "Previous output workspace", placeholder = "/previous/checkout/.reg_shiny"),
-        shiny::actionButton(ns("recover"), "Copy legacy jobs and previews"))),
+        path_button("recover", "recover_from", "Copy legacy jobs and previews"))),
     bslib::layout_columns(col_widths = c(6, 6),
     bslib::card(bslib::card_header("Connect files already on SCC"),
       shiny::radioButtons(ns("kind"), "Dataset", c("FHS on SCC (default)" = "fhs", "Custom SCC files" = "custom"), selected = "fhs"),
@@ -126,7 +136,7 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
     }
     shiny::observeEvent(input$apply_folder, {
       tryCatch({
-        next_root <- source_api$data_source_select_root(input$output_folder, app_dir)
+        next_root <- source_api$data_source_select_root(input$apply_folder$path, app_dir)
         workspace_error(NULL)
         if (!identical(next_root, root())) {
           revision(revision() + 1L)
@@ -143,7 +153,7 @@ data_sources_server <- function(id, source_api, source_file, app_dir, startup_sp
       }, error = function(e) shiny::showNotification(conditionMessage(e), type = "error", duration = 15))
     }, priority = 100)
     shiny::observeEvent(input$recover, {
-      tryCatch(launch("recover", input$recover_from, "earlier workspace"),
+      tryCatch(launch("recover", input$recover$path, "earlier workspace"),
         error = function(e) shiny::showNotification(conditionMessage(e), type = "error", duration = 15))
     })
     output$workspace_status <- shiny::renderUI({

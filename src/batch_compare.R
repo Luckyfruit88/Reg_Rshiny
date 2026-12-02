@@ -14,33 +14,42 @@ batch_table <- function(parts, empty = data.frame()) {
   do.call(rbind, unname(parts))
 }
 
-batch_parse_input <- function(lines, build, parse_query, subset = "all") {
-  lines <- sub("^\uFEFF", "", lines)
-  lines <- lines[nzchar(trimws(lines)) & !startsWith(trimws(lines), "##")]
-  if (!length(lines)) stop("Enter at least one variant.")
-  header <- tolower(trimws(strsplit(sub("^#", "", lines[1L]), "[,\t]")[[1L]]))
+batch_parse_input <- function(lines, build, parse_query, subset = "all", source_table = NULL) {
+  if (is.null(source_table)) {
+    lines <- sub("^\uFEFF", "", lines)
+    lines <- lines[nzchar(trimws(lines)) & !startsWith(trimws(lines), "##")]
+    if (!length(lines)) stop("Enter at least one variant.")
+    header <- tolower(trimws(strsplit(sub("^#", "", lines[1L]), "[,\t]")[[1L]]))
+  } else header <- tolower(names(source_table))
   chrom_names <- c("chrom", "chr", "chromosome")
   pos_names <- c("pos1", "pos", "position", "bp")
   key_names <- c("variant", "query", "variant_id", "variant_key", "snp")
-  is_table <- any(header %in% c(key_names, chrom_names, "chrom_hg38"))
+  is_table <- !is.null(source_table) || any(header %in% c(key_names, chrom_names, "chrom_hg38", "chrom_hg38_normalized"))
   if (is_table) {
-    sep <- if (grepl("\t", lines[1L])) "\t" else ","
-    lines[1L] <- sub("^#", "", lines[1L])
-    tab <- utils::read.table(text = lines, sep = sep, header = TRUE, comment.char = "", quote = "\"",
-      colClasses = "character", stringsAsFactors = FALSE, check.names = FALSE, na.strings = character())
+    if (!is.null(source_table)) {
+      tab <- source_table
+    } else {
+      sep <- if (grepl("\t", lines[1L])) "\t" else ","
+      lines[1L] <- sub("^#", "", lines[1L])
+      tab <- utils::read.table(text = lines, sep = sep, header = TRUE, comment.char = "", quote = "\"",
+        colClasses = "character", stringsAsFactors = FALSE, check.names = FALSE, na.strings = character())
+    }
     if (!nrow(tab)) stop("The table has a header but no variant rows.")
     fields <- tolower(trimws(names(tab)))
     if (anyDuplicated(fields)) stop("Column names must be unique.")
     pick <- function(aliases) { i <- match(aliases, fields, nomatch = 0L); i <- i[i > 0L]; if (length(i)) tab[[i[1L]]] }
-    native <- all(c("chrom_hg38","pos_b38","ea","nea") %in% fields)
+    normalized <- all(c("chrom_hg38_normalized","pos_hg38_normalized","ref_hg38_normalized","alt_hg38_normalized") %in% fields)
+    native <- normalized || all(c("chrom_hg38","pos_b38","ea","nea") %in% fields)
     chrom <- pick(chrom_names); pos <- pick(pos_names); ref <- pick("ref"); alt <- pick("alt")
     if (native) {
-      chrom <- pick("chrom_hg38"); pos <- pick("pos_b38")
+      chrom <- if (normalized) pick("chrom_hg38_normalized") else pick("chrom_hg38")
+      pos <- if (normalized) pick("pos_hg38_normalized") else pick("pos_b38")
       # This table declares bare GRCh38 chromosome names and GWAS effect /
       # non-effect alleles. VCF verification determines their genomic orientation.
       chrom <- sub("^chr", "", chrom); chrom[chrom == "MT"] <- "M"
       chrom[chrom %in% c(as.character(1:22),"X","Y","M")] <- paste0("chr",chrom[chrom %in% c(as.character(1:22),"X","Y","M")])
-      ref <- alt <- NULL
+      ref <- if (normalized) pick("ref_hg38_normalized")
+      alt <- if (normalized) pick("alt_hg38_normalized")
     }
     if (!is.null(chrom) && !is.null(pos)) {
       if (xor(is.null(ref), is.null(alt))) stop("Supply both REF and ALT columns or omit both.")
@@ -59,17 +68,21 @@ batch_parse_input <- function(lines, build, parse_query, subset = "all") {
     if (subset != "all") {
       if (!native || is.null(pick("has_splice_window_hit"))) stop("The GLGC source-window filter requires a GLGC table with has_splice_window_hit.")
       keep <- tolower(pick("has_splice_window_hit")) %in% c("true","1")
-      if (subset == "source_snv") keep <- keep & grepl("^[ACGT]$",toupper(pick("ea"))) & grepl("^[ACGT]$",toupper(pick("nea")))
+      if (subset == "source_snv") {
+        allele1 <- if (normalized) ref else pick("ea"); allele2 <- if (normalized) alt else pick("nea")
+        keep <- keep & grepl("^[ACGT]$",toupper(allele1)) & grepl("^[ACGT]$",toupper(allele2))
+      }
     }
-    effect <- if (native) toupper(pick("ea"))[keep] else NA_character_
-    non_effect <- if (native) toupper(pick("nea"))[keep] else NA_character_
+    effect <- if (native && !is.null(pick("ea"))) toupper(pick("ea"))[keep] else NA_character_
+    non_effect <- if (native && !is.null(pick("nea"))) toupper(pick("nea"))[keep] else NA_character_
     src_release <- if (native && !is.null(pick("gencode_release"))) pick("gencode_release")[keep] else NA_character_
+    inclusion <- if (normalized && !is.null(pick("canonical_universe_inclusion_status"))) pick("canonical_universe_inclusion_status")[keep] else NULL
     original_row <- original_row[keep]; query <- query[keep]; declared <- declared[keep]; tab <- tab[keep,,drop=FALSE]
   } else {
     query <- trimws(lines[!startsWith(trimws(lines), "#")])
     if (!length(query)) stop("Enter at least one variant.")
     tab <- data.frame(query = query, stringsAsFactors = FALSE)
-    declared <- NULL; native <- FALSE
+    declared <- NULL; native <- normalized <- FALSE; inclusion <- NULL
     effect <- non_effect <- src_release <- NA_character_; original_row <- seq_along(query)
     if (subset != "all") stop("The source-window filter requires a GLGC table.")
   }
@@ -92,10 +105,15 @@ batch_parse_input <- function(lines, build, parse_query, subset = "all") {
       rows$ref[i] <- batch_value(q$ref); rows$alt[i] <- batch_value(q$alt)
     }
   }
-  if (native) {
+  if (native && !normalized) {
     invalid <- !grepl("^[ACGTN]+$",rows$source_effect_allele) | !grepl("^[ACGTN]+$",rows$source_non_effect_allele) |
       rows$source_effect_allele == rows$source_non_effect_allele
     rows$input_status[invalid] <- "INVALID_SOURCE_ALLELES"
+  }
+  if (!is.null(inclusion)) {
+    excluded <- !(inclusion %in% "INCLUDED_CANONICAL_VARIANT")
+    rows$input_status[excluded] <- "EXCLUDED_BY_SOURCE"
+    rows$input_note[excluded] <- inclusion[excluded]
   }
   if (!is.null(declared)) {
     assembly <- if (native) sub("^GRCh38\\.p[0-9]+$", "GRCh38", declared) else declared
@@ -157,13 +175,13 @@ batch_resolve_records <- function(rows, resources, backend) {
       hits <- positions[[as.character(rows$pos1[i])]]
       if (!is.na(rows$ref[i])) hits <- hits[found$ref[hits] == rows$ref[i] & found$alt[hits] == rows$alt[i]]
       ea <- rows$source_effect_allele[i]; nea <- rows$source_non_effect_allele[i]
-      if (!is.na(ea)) hits <- hits[(found$ref[hits] == ea & found$alt[hits] == nea) |
+      if (!is.na(ea) && is.na(rows$ref[i])) hits <- hits[(found$ref[hits] == ea & found$alt[hits] == nea) |
                                     (found$ref[hits] == nea & found$alt[hits] == ea)]
       rows$vcf_status[i] <- if (!length(hits)) "NO_EXACT_RECORD" else if (length(hits) == 1L) "RESOLVED" else "AMBIGUOUS"
       if (length(hits) == 1L) {
         rows$variant_id[i] <- keys[hits]; rows$rs_id[i] <- found$id[hits]; rows$vcf_filter[i] <- found$filter[hits]
         if (!is.na(ea)) {
-          rows$effect_allele_literal_match[i] <- if (ea == found$alt[hits]) "ALT" else "REF"
+          rows$effect_allele_literal_match[i] <- if (ea == found$alt[hits]) "ALT" else if (ea == found$ref[hits]) "REF" else "NO_LITERAL_MATCH"
           palindromic <- paste(sort(c(ea,nea)),collapse="") %in% c("AT","CG")
           rows$strand_alignment[i] <- if (palindromic) "PALINDROMIC_UNRESOLVED" else "SOURCE_STRAND_UNVERIFIED"
         }
@@ -312,13 +330,32 @@ batch_saved_evidence <- function(rows, bundle, api, models) {
 
 batch_files <- function() c("variants","source_rows","sites","jobs","groups","junctions","bases","junction_model","bin_model")
 
-batch_run <- function(lines, bundle, annotation, build, window, models, app_dir, subset = "all") {
+batch_run <- function(lines, bundle, annotation, build, window, models, app_dir, subset = "all", previous = NULL) {
   api <- new.env(parent = globalenv())
   for (file in c("backend.R","variant_backend.R","variant_jobs.R"))
     sys.source(file.path(app_dir, "src", file), envir = api)
+  if (!is.null(previous)) {
+    frozen <- batch_check_snapshot(previous, bundle, paste0(batch_files(), ".tsv"))
+    build <- frozen$build; window <- frozen$window_bp; subset <- frozen$source_filter
+    old_release <- frozen$gencode_release
+    if (length(old_release) && !is.na(old_release)) {
+      if (inherits(annotation,"error") || !identical(annotation$release,old_release))
+        stop("Select the saved GENCODE release (v",old_release,") before refreshing.")
+      if (!is.null(frozen$annotation_sha256) && !identical(annotation$metadata$source_sha256,frozen$annotation_sha256))
+        stop("The active annotation checksum differs from the saved comparison.")
+    } else annotation <- simpleError("The original comparison had no active GENCODE index.")
+    raw <- batch_read_result(previous, "source_rows", bundle)
+    original_ids <- as.integer(raw$input_row)
+    if (anyNA(original_ids) || anyDuplicated(original_ids) || any(original_ids < 1L)) stop("Invalid saved source row identifiers.")
+    raw$input_row <- NULL; names(raw) <- sub("^source_", "", names(raw))
+    parsed <- batch_parse_input(NULL, build, api$parse_variant_query, source_table = raw)
+    parsed$rows$input_row <- original_ids; parsed$source$input_row <- original_ids
+    if (is.null(models)) models <- isTRUE(frozen$models_included)
+  } else {
+    parsed <- batch_parse_input(lines, build, api$parse_variant_query, subset)
+  }
   window <- api$int_scalar(window, "Splice-site window (bp)", 0, 125000)
   if (!identical(build, bundle$variant_resources$build)) stop("Input assembly must match the active dataset.")
-  parsed <- batch_parse_input(lines, build, api$parse_variant_query, subset)
   rows <- batch_resolve_records(parsed$rows, bundle$variant_resources, api)
   a <- batch_sites(rows, annotation, build, window, app_dir)
   saved <- batch_saved_evidence(a$rows, bundle, api, models)
@@ -335,7 +372,7 @@ batch_run <- function(lines, bundle, annotation, build, window, models, app_dir,
   meta <- list(schema = "regshiny-batch-comparison-v1", dataset = bundle$id, build = build,
     gencode_release = release, annotation_sha256 = if (!inherits(annotation,"error")) annotation$metadata$source_sha256,
     window_bp = window, annotation_coordinates = "1-based inclusive first or last intronic base",
-    source_filter = subset, models_included = models, model_scope = "BH within each run and model; no cross-variant correction",
+    refreshed_from = if (!is.null(previous)) basename(previous), source_filter = subset, models_included = models, model_scope = "BH within each run and model; no cross-variant correction",
     allele_matching = "EA and NEA are compared as supplied strings; strand and effect direction are not harmonized. No sign changes are applied.",
     model_code_md5 = unname(tools::md5sum(file.path(app_dir,"src","variant_backend.R"))),
     job_index_note = saved$job_index_note, created_at = format(Sys.time(), tz = "UTC", usetz = TRUE))
@@ -392,7 +429,7 @@ batch_read_result <- function(path, name, bundle = NULL) {
   if (!name %in% batch_files()) stop("Unknown comparison table.")
   batch_check_snapshot(path,bundle,paste0(name,".tsv"))
   utils::read.delim(file.path(path, paste0(name, ".tsv")), check.names = FALSE, stringsAsFactors = FALSE,
-    colClasses = if (name == "source_rows") "character" else NA)
+    colClasses = if (name == "source_rows") "character" else NA, na.strings = if (name == "source_rows") character() else "NA")
 }
 
 batch_ready_queries <- function(rows) {
@@ -409,11 +446,11 @@ batch_compare_ui <- function(id) {
         shiny::uiOutput(ns("input_ui")),
         shiny::selectInput(ns("subset"), "Input rows", c("All supplied rows"="all",
           "GLGC source splice-window hits"="source", "GLGC source splice-window hits · SNPs only"="source_snv")),
-        shiny::helpText("Use one CHROM:POS or CHROM:POS:REF:ALT per line, or a TSV/CSV with chrom, pos and optional ref and alt. GLGC tables can use chrom_hg38, pos_b38, nea and ea. Include build when available. Coordinates are 1-based.")),
+        shiny::helpText("Use one CHROM:POS or CHROM:POS:REF:ALT per line, or a TSV/CSV with chrom, pos and optional ref and alt. GLGC tables can use normalized GRCh38 variant fields or chrom_hg38, pos_b38, nea and ea. Include build when available. Coordinates are 1-based.")),
       shiny::column(5, shiny::uiOutput(ns("context")),
         shiny::selectInput(ns("build"), "Input assembly", c("GRCh38","GRCh37")),
         shiny::numericInput(ns("window"), "Distance from annotated splice boundary (± bp)", 50, min=0, max=125000, step=1),
-        shiny::checkboxInput(ns("models"), "Include dosage models for verified saved runs (slower)", TRUE))),
+        shiny::checkboxInput(ns("models"), "Include dosage models for verified saved runs (slower)", FALSE))),
     # Shiny debounces text input. Flush the focused list/path before the task
     # button event so an immediate paste-and-click submits the visible value.
     bslib::input_task_button(ns("compare"), "Compare variants",
@@ -454,10 +491,10 @@ batch_compare_server <- function(id, bundle, annotation, job_api = NULL,
         scc = shiny::textInput(session$ns("path"), "Variant list on this server", placeholder="/project/.../variants.tsv.gz"))
     })
     launch_generation <- shiny::reactiveVal(NULL)
-    task <- shiny::ExtendedTask$new(function(lines, b, a, build, window, models, root, subset) {
+    task <- shiny::ExtendedTask$new(function(lines, b, a, build, window, models, root, subset, previous = NULL) {
       promises::future_promise({
         worker <- new.env(parent=globalenv()); sys.source(file.path(root, "src", "batch_compare.R"), worker)
-        worker$batch_run(lines, b, a, build, window, models, root, subset)
+        worker$batch_run(lines, b, a, build, window, models, root, subset, previous)
       }, seed=TRUE)
     }) |> bslib::bind_task_button("compare")
     shiny::observeEvent(input$compare, {
@@ -497,6 +534,16 @@ batch_compare_server <- function(id, bundle, annotation, job_api = NULL,
         current(input$saved); problem(NULL)
       }, error=function(e) { current(NULL); problem(conditionMessage(e)) })
     })
+    shiny::observeEvent(input$refresh_evidence, {
+      shiny::req(current(), is_active())
+      tryCatch({
+        if (identical(task$status(),"running")) stop("A comparison is already running.")
+        b <- get_bundle(); old <- current()
+        if (is.null(b$profile_dir) || inherits(b$variant_resources,"error")) stop("Connect the original WGS dataset.")
+        problem(NULL); launch_generation(generation())
+        task$invoke(NULL,b,get_annotation(),NULL,NULL,isTRUE(input$refresh_models),app_dir,NULL,old)
+      }, error=function(e) problem(conditionMessage(e)))
+    })
     output$status <- shiny::renderUI({
       if (!is.null(problem())) shiny::div(class="alert alert-warning", problem()) else
         if (identical(task$status(),"running")) shiny::p("Comparing variants. A complete snapshot will be saved in the selected workspace.")
@@ -504,11 +551,15 @@ batch_compare_server <- function(id, bundle, annotation, job_api = NULL,
     result_rows <- shiny::reactive(batch_read_result(shiny::req(current()), "variants", get_bundle()))
     queue <- shiny::reactive(batch_ready_queries(result_rows()))
     output$results <- shiny::renderUI({
-      shiny::req(current()); x <- result_rows()
+      shiny::req(current()); x <- result_rows(); meta <- batch_check_snapshot(current(),get_bundle())
       shiny::tagList(shiny::h4("Comparison results"), shiny::p(nrow(x)," input rows · ",
         length(unique(stats::na.omit(x$variant_id)))," resolved VCF records · ",
         sum(x$ready_runs > 0,na.rm=TRUE)," rows with saved RNA results"),
         shiny::p("Snapshot ",shiny::code(basename(current()))," · GENCODE ",batch_value(x$gencode_release[1L])," · ±",x$window_bp[1L]," bp"),
+        shiny::tags$details(shiny::tags$summary("Update this comparison after jobs finish"),
+          shiny::checkboxInput(session$ns("refresh_models"), "Include dosage models in the refreshed snapshot", isTRUE(meta$models_included)),
+          shiny::actionButton(session$ns("refresh_evidence"), "Refresh evidence"),
+          shiny::helpText("Reads the original rows with the saved assembly, annotation and window, then saves a new snapshot.")),
         shiny::selectInput(session$ns("table"), "View", c("Variant summary"="variants","Input fields"="source_rows",
           "Transcript splice boundaries"="sites","Saved runs and settings"="jobs","Genotype groups"="groups",
           "Observed junctions"="junctions","RNA bases"="bases","Junction dosage model"="junction_model","Bin dosage model"="bin_model")),

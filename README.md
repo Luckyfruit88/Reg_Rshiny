@@ -1,12 +1,12 @@
 # Reg_Shiny
 
-Reg_Shiny compares RNA-seq splice evidence by DNA genotype at a selected WGS variant. Run your own clone inside **SCC Interactive RStudio Server**. It connects to the FHS WGS/RNA sources by default, and the **Data sources** tab lets you select other indexed VCF/BCF and BAM files already on SCC.
+Reg_Shiny compares RNA-seq splice evidence by DNA genotype at a selected WGS variant. Run your own clone inside **SCC Interactive RStudio Server**. Its default dataset preset is FHS WGS/RNA, and the **Data sources** tab lets you select other indexed VCF/BCF and BAM files already on SCC.
 
 [中文使用说明](README_zh.md) · [Data-source formats](docs/DATA_SOURCES.md) · [Metric definitions](docs/METRICS.md) · [Variant interpretation](docs/INTERPRETATION.md)
 
 ## Start in SCC RStudio
 
-1. Start an SCC OnDemand **RStudio Server** session with **R 4.5.2**, **3 cores**, no GPU and your authorized project. Set Extra qsub options to `-l mem_per_core=4G`. Choose your own writable, persistent SCC project directory; the first GENCODE index needs approximately 1 GB. Do not use another member's clone or a node's temporary directory for persistent results.
+1. Start an SCC OnDemand **RStudio Server** session with **R 4.5.2**, **3 cores**, no GPU and your authorized project. Set Extra qsub options to `-l mem_per_core=4G`. Choose your own writable, persistent SCC project directory; allow about 3 GB for the v48 and v50 indexes together, plus result storage. Do not use another member's clone or a node's temporary directory for persistent results.
 2. In the RStudio **Terminal**, clone the repository using your existing GitHub access:
 
    ```bash
@@ -47,7 +47,7 @@ VCF may be left blank for **Single BAM / demo** use. Optional FASTA/GENCODE inpu
 
 1. In **Variant sets**, paste 1-based variant keys, upload a TSV/CSV list or enter its SCC path. Select the input assembly, GENCODE release and splice-boundary window. The GLGC adapter accepts the native `chrom_hg38`, `pos_b38`, `ea` and `nea` columns. For a historical subset, use its original rows or original filters.
 2. Select **Compare variants**. Keep duplicate trait/credible-set rows and review exact VCF matches, unmatched alleles and transcript-level boundaries. The RNA tables show verified saved runs. You can open a selected variant in **Variant details** or send missing records to **Jobs** for resource review.
-3. Use **Variant summary TSV** or **All comparison tables (.zip)**. Both include the entire saved result. To pick a directory on the browser computer, use **Data sources → Download destination on this computer**. Browsers without directory-picker support use their ordinary download settings.
+3. Use **Variant summary TSV** or **All comparison tables (.zip)**. The TSV contains all summary rows. The ZIP includes all nine tables and provenance. After RNA jobs finish, reopen the snapshot and use **Refresh evidence** to create a new comparison from the saved inputs, release and window. To pick a directory on the browser computer, use **Data sources → Download destination on this computer**. Browsers without directory-picker support use their ordinary download settings.
 
 **Splice-site usage** provides separate stages to validate BAM and annotation inputs, count site usage, combine samples, export SSE and test a two-group contrast. [SpliSER inputs and worked checks](docs/SpliSER.md)
 

@@ -26,3 +26,11 @@ THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+SpliSER
+The optional splice-site usage workflow imports separately installed components
+from Craig I. Dent and colleagues' SpliSER. Supported source revision:
+https://github.com/CraigIDent/SpliSER/tree/544320060416d0287bcd58b2215efe4342e39358
+Method: Quantifying splice-site usage: a simple yet powerful approach to
+analyze splicing. https://doi.org/10.1093/nargab/lqab041

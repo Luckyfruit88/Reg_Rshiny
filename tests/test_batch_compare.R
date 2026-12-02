@@ -42,6 +42,12 @@ test <- function() {
   pal_api$variant_run <- function(...) list(text="chr1\t1\trs1\tG\tC\tPASS")
   pr <- batch_resolve_records(palindromic$rows,resource,pal_api)
   stopifnot(pr$effect_allele_literal_match=="REF",pr$strand_alignment=="PALINDROMIC_UNRESOLVED")
+  normalized <- c("chrom_hg38_normalized\tpos_hg38_normalized\tref_hg38_normalized\talt_hg38_normalized\tea\tnea\tcanonical_universe_inclusion_status\tgencode_assembly\thas_splice_window_hit",
+    "1\t1\tA\tG\tG\tA\tINCLUDED_CANONICAL_VARIANT\tGRCh38.p14\ttrue",
+    "1\t3\tA\tG\tG\tA\tUNRESOLVED\tGRCh38.p14\ttrue")
+  gn <- batch_parse_input(normalized,"GRCh38",api$parse_variant_query,"source_snv")
+  nr <- batch_resolve_records(gn$rows,resource,mock)
+  stopifnot(nr$variant_id[1]=="chr1:1:A:G",nr$input_status[2]=="EXCLUDED_BY_SOURCE")
   # Real production index builder and GRCh38 coordinate semantics on both strands.
   gtf <- file.path(tmp,"synthetic.gtf")
   rows <- "##description: synthetic test annotation of human genome (GRCh38), version 50"
@@ -104,6 +110,22 @@ test <- function() {
   check <- utils::unzip(archive, list=TRUE)$Name
   stopifnot(setequal(check,c(paste0(batch_files(),".tsv"),"metadata.json")))
   rejects <- function(expr) inherits(tryCatch({force(expr);NULL},error=identity),"error")
+  # The selected clinical trait rows can have gaps in their source numbering.
+  # Refresh after reconnect keeps those IDs, all input columns and the original filters.
+  glgc_lines <- c(glgc[1L],glgc[2L],glgc[4L],glgc[3L])
+  initial <- batch_run(glgc_lines,b,a,"GRCh38",7L,FALSE,getwd(),"source_snv")
+  before <- tools::md5sum(file.path(initial,c("source_rows.tsv","metadata.json")))
+  updated <- batch_run(NULL,b,a,NULL,NULL,NULL,getwd(),previous=initial)
+  refresh_meta <- batch_check_snapshot(updated,b)
+  stopifnot(updated!=initial,identical(before,tools::md5sum(names(before))),
+    identical(batch_read_result(initial,"source_rows"),batch_read_result(updated,"source_rows")),
+    identical(batch_read_result(updated,"variants")$input_row,c(1L,3L)),refresh_meta$window_bp==7L,
+    refresh_meta$source_filter=="source_snv",identical(refresh_meta$refreshed_from,basename(initial)),
+    identical(refresh_meta$models_included,FALSE))
+  other_release <- a; other_release$release <- "48"
+  stopifnot(rejects(batch_run(NULL,b,other_release,NULL,NULL,NULL,getwd(),previous=initial)))
+  other_annotation <- a; other_annotation$metadata$source_sha256 <- "other"
+  stopifnot(rejects(batch_run(NULL,b,other_annotation,NULL,NULL,NULL,getwd(),previous=initial)))
   wrong <- b; wrong$id <- "other"
   stopifnot(rejects(batch_check_snapshot(path,wrong)),!length(batch_saved_paths(wrong)))
   link <- file.path(dirname(path),"comparison-123TZ-alias")

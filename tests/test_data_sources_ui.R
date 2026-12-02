@@ -38,7 +38,10 @@ writeLines(c(
 ), source_file)
 source_api <- new.env(parent = globalenv()); sys.source("src/data_sources.R", envir = source_api)
 sys.source(source_file, envir = source_api)
-stopifnot(inherits(data_sources_ui("source_test"), "shiny.tag"))
+controls_html <- as.character(data_sources_ui("source_test"))
+stopifnot(inherits(data_sources_ui("source_test"), "shiny.tag"),
+  grepl('data-path-input="source_test-output_folder"', controls_html, fixed = TRUE),
+  grepl('data-path-input="source_test-recover_from"', controls_html, fixed = TRUE))
 stopifnot(regshiny_ui_worker_count("1", "") == 1L, regshiny_ui_worker_count("2", "") == 1L,
   regshiny_ui_worker_count("3", "") == 2L, regshiny_ui_worker_count("32", "") == 2L,
   regshiny_ui_worker_count("unknown", "") == 1L, regshiny_ui_worker_count("3.5", "") == 1L,
@@ -84,7 +87,8 @@ shiny::testServer(data_sources_server,
     stopifnot(isolate(active_bundle())$id == fhs$id)
     last_bundle <<- b
     fresh <- paste0(scratch, "-external")
-    session$setInputs(output_folder = fresh, apply_folder = 1)
+    # Simulate the browser textInput still holding the previous debounced value.
+    session$setInputs(output_folder = file.path(scratch, "stale"), apply_folder = list(path = fresh, sequence = "1"))
     stopifnot(is.null(isolate(active_bundle())), nrow(isolate(saved_profiles())) == 0L,
       identical(isolate(root()), normalizePath(file.path(fresh, "regshiny-data"))),
       identical(source_api$data_source_initial_root(scratch), isolate(root())))
@@ -163,7 +167,8 @@ shiny::testServer(server, {
   stopifnot(inherits(v50, "error"), grepl("GENCODE v50 is not available", conditionMessage(v50), fixed = TRUE))
   session$setInputs(gencode_release = "48")
   stopifnot(identical(isolate(registered[[second$variant_id]]$annotation()), v48))
-  session$setInputs(`sources-output_folder` = paste0(scratch, "-empty"), `sources-apply_folder` = 1)
+  session$setInputs(`sources-output_folder` = "old text still pending",
+    `sources-apply_folder` = list(path = paste0(scratch, "-empty"), sequence = "1"))
   session$flushReact()
   reset <- isolate(current_view())
   stopifnot(identical(reset$bundle$id, "unconfigured"), is.null(isolate(details())),
